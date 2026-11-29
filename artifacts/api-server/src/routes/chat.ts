@@ -46,9 +46,12 @@ type ChatUserSummary = Record<string, unknown> & {
 
 type ChatReactionRow = {
   messageId: number | string;
+  userId: number | string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  emoji: string;
   likeCount: number | string;
   isLiked: boolean;
-  reactionEmoji: string | null;
 };
 
 const sqlNumberList = (values: number[]) =>
@@ -572,17 +575,56 @@ router.get("/chat/messages", async (req, res) => {
     const messageIds = orderedMessages.map((message) => message.id);
     const reactionRows: ChatReactionRow[] = messageIds.length
       ? (await db.execute(sql`
-          SELECT
-            message_id AS "messageId",
-            count(*)::int AS "likeCount",
-            COALESCE(bool_or(user_id = ${viewerId ?? 0}), false) AS "isLiked",
-            (array_agg(emoji ORDER BY created_at DESC))[1] AS "reactionEmoji"
-          FROM message_likes
-          WHERE message_type = 'chat' AND message_id IN (${sqlNumberList(messageIds)})
-          GROUP BY message_id
+          WITH ranked_likes AS (
+            SELECT
+              likes.message_id AS "messageId",
+              likes.user_id AS "userId",
+              users.display_name AS "displayName",
+              users.avatar_url AS "avatarUrl",
+              likes.emoji,
+              count(*) OVER (PARTITION BY likes.message_id)::int AS "likeCount",
+              bool_or(likes.user_id = ${viewerId ?? 0}) OVER (PARTITION BY likes.message_id) AS "isLiked",
+              row_number() OVER (
+                PARTITION BY likes.message_id
+                ORDER BY likes.created_at DESC, likes.user_id DESC
+              ) AS "likerRank"
+            FROM message_likes likes
+            JOIN users ON users.id = likes.user_id
+            WHERE likes.message_type = 'chat'
+              AND likes.message_id IN (${sqlNumberList(messageIds)})
+          )
+          SELECT "messageId", "userId", "displayName", "avatarUrl", emoji, "likeCount", "isLiked"
+          FROM ranked_likes
+          WHERE "likerRank" <= 3
+          ORDER BY "messageId", "likerRank"
         `)).rows as ChatReactionRow[]
       : [];
-    const reactionsByMessageId = new Map(reactionRows.map((reaction) => [Number(reaction.messageId), reaction] as const));
+    const reactionsByMessageId = new Map<number, {
+      likeCount: number;
+      isLiked: boolean;
+      reactionEmoji: string;
+      likers: Array<{ id: number; displayName: string; avatarUrl: string | null; emoji: string }>;
+    }>();
+    for (const reaction of reactionRows) {
+      const messageId = Number(reaction.messageId);
+      if (!Number.isSafeInteger(messageId)) continue;
+      let summary = reactionsByMessageId.get(messageId);
+      if (!summary) {
+        summary = {
+          likeCount: Number(reaction.likeCount) || 0,
+          isLiked: Boolean(reaction.isLiked),
+          reactionEmoji: reaction.emoji || "❤️",
+          likers: [],
+        };
+        reactionsByMessageId.set(messageId, summary);
+      }
+      summary.likers.push({
+        id: Number(reaction.userId),
+        displayName: reaction.displayName || "Kullanıcı",
+        avatarUrl: reaction.avatarUrl,
+        emoji: reaction.emoji || "❤️",
+      });
+    }
     const enriched = orderedMessages.map((message) => {
       const reaction = reactionsByMessageId.get(message.id);
       return {
@@ -595,9 +637,10 @@ router.get("/chat/messages", async (req, res) => {
         voiceUrl: message.voiceUrl,
         voiceDuration: message.voiceDuration,
         createdAt: message.createdAt.toISOString(),
-        likeCount: Number(reaction?.likeCount ?? 0),
-        isLiked: Boolean(reaction?.isLiked),
-        reactionEmoji: String(reaction?.reactionEmoji ?? "❤️"),
+        likeCount: reaction?.likeCount ?? 0,
+        isLiked: reaction?.isLiked ?? false,
+        reactionEmoji: reaction?.reactionEmoji ?? "❤️",
+        likers: reaction?.likers ?? [],
       };
     });
 

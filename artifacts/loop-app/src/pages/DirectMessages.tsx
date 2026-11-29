@@ -512,6 +512,8 @@ interface DmGroupMessage {
 
 export default function DirectMessages() {
   const { userId, groupId } = useParams<{ userId?: string; groupId?: string }>();
+  const activeDmUserIdRef = useRef<number | null>(null);
+  activeDmUserIdRef.current = userId ? Number(userId) : null;
   const [, setLocation] = useLocation();
   const { user: me } = useAuth();
   const { data: storyGroups } = useListStories({
@@ -1305,9 +1307,11 @@ export default function DirectMessages() {
   }, [userId, groupId]);
 
   const fetchMessages = async (uid: number) => {
-    const res = await fetch(`/api/dm/${uid}`, { credentials: "include" });
+    const res = await fetch(`/api/dm/${uid}`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.status === 403) {
       const data = await res.json().catch(() => null) as { error?: string; reason?: string; expiresAt?: string | null } | null;
+      if (activeDmUserIdRef.current !== uid) return;
       if (data?.error === "dm_banned") {
         setDmBanWarning(formatDmBanWarning(data.reason, data.expiresAt));
         setDmAccessMessage(null);
@@ -1319,10 +1323,15 @@ export default function DirectMessages() {
       return;
     }
     if (res.ok) {
+      const data = await res.json();
+      if (activeDmUserIdRef.current !== uid) return;
       setDmBanWarning(null);
       setDmAccessMessage(null);
-      const data = await res.json();
-      setMessages(data);
+      setMessages(current => {
+        const unchanged = current.length === data.length && current.every((message, index) =>
+          JSON.stringify(message) === JSON.stringify(data[index]));
+        return unchanged ? current : data;
+      });
       const other = data.find((m: DmMessage) => m.senderId !== me?.id);
       if (other?.sender) setOtherUser(other.sender);
     }
@@ -1330,9 +1339,10 @@ export default function DirectMessages() {
 
   const fetchDmRequestStatus = async (uid: number) => {
     const response = await fetch(`/api/dm/${uid}/request-status`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (!response.ok) return;
     const result = await response.json() as { pending?: boolean };
-    if (Number(userId) === uid) setDmRequestPending(Boolean(result.pending));
+    if (activeDmUserIdRef.current === uid) setDmRequestPending(Boolean(result.pending));
   };
 
   const fetchDmStreak = async (uid: number) => {
@@ -1340,12 +1350,12 @@ export default function DirectMessages() {
       const response = await fetch(`/api/dm/${uid}/streak`, { credentials: "include", cache: "no-store" });
       const result = await response.json() as DmStreak & { error?: string };
       if (!response.ok) throw new Error(result.error || "Seri bilgisi alınamadı");
-      if (Number(userId) === uid) {
+      if (activeDmUserIdRef.current === uid) {
         setDmStreak(result);
         setDmStreakError(null);
       }
     } catch (error) {
-      if (Number(userId) === uid) {
+      if (activeDmUserIdRef.current === uid) {
         setDmStreakError(error instanceof Error ? error.message : "Seri bilgisi alınamadı");
       }
     }
@@ -1353,16 +1363,20 @@ export default function DirectMessages() {
 
   const fetchOtherUser = async (uid: number) => {
     const res = await fetch(`/api/users/${uid}`, { credentials: "include" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.ok) {
       const data = await res.json();
+      if (activeDmUserIdRef.current !== uid) return;
       setOtherUser(data);
     }
   };
 
   const fetchDmNames = async (uid: number) => {
     const res = await fetch(`/api/dm/${uid}/names`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.status === 403) {
       const data = await res.json().catch(() => null) as { error?: string; reason?: string; expiresAt?: string | null } | null;
+      if (activeDmUserIdRef.current !== uid) return;
       if (data?.error === "message_request_required") return;
       if (data?.error === "dm_banned") {
         setDmBanWarning(formatDmBanWarning(data.reason, data.expiresAt));
@@ -1375,6 +1389,7 @@ export default function DirectMessages() {
     }
     if (res.ok) {
       const names = await res.json() as { mine?: string; theirs?: string };
+      if (activeDmUserIdRef.current !== uid) return;
       setDmNames({ mine: names.mine ?? "", theirs: names.theirs ?? "" });
     }
   };
@@ -1531,12 +1546,17 @@ export default function DirectMessages() {
   useEffect(() => {
     if (userId) {
       const uid = parseInt(userId);
+      setMessages([]);
+      setOtherUser(null);
+      setDmNames({ mine: "", theirs: "" });
       setDmStreak(null);
       setDmStreakError(null);
       setDmStreakOpen(false);
+      setDmBanWarning(null);
       setDmAccessMessage(null);
       setDmRequestPending(false);
       fetchMessages(uid);
+      void fetchOtherUser(uid).catch(error => console.error("Failed to load direct-message user", error));
       void fetchDmRequestStatus(uid);
       fetchDmNames(uid);
       void fetchDmStreak(uid);

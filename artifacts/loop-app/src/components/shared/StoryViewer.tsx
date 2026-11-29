@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { X, ChevronLeft, ChevronRight, Send, Eye, MessageCircle, Pin, Music2 } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, Send, Eye, MessageCircle, Pin, Music2, Volume2, VolumeX, Heart, Share2, Bookmark, Play, Video, Repeat2, ArrowUpRight, BarChart3 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
+import { getStoryDurationFromUrl, isVideoStory, STORY_VIDEO_LIMIT } from "@/lib/storyVideo";
 
 interface Story {
   id: number;
@@ -32,11 +33,53 @@ interface StoryViewerProps {
   onView?: (storyId: number) => void;
 }
 
+type SharedStoryMeta = {
+  kind: "post" | "loop";
+  title: string;
+  audio?: string | null;
+  caption?: string | null;
+  reactionsCount?: number;
+  repliesCount?: number;
+  viewsCount?: number;
+  content?: string | null;
+  postType?: string | null;
+  pollOptions?: string[] | null;
+  likeCount?: number;
+  commentCount?: number;
+  repostCount?: number;
+  bookmarkCount?: number;
+  shareCount?: number;
+  createdAt?: string;
+  mediaUrl?: string;
+  mediaType?: string;
+  user?: {
+    id?: number;
+    displayName?: string;
+    username?: string;
+    avatarUrl?: string | null;
+    badgeAssetUrl?: string | null;
+    emblemAssetUrl?: string | null;
+    badgeLabel?: string | null;
+  } | null;
+};
+
 const IMAGE_STORY_DURATION = 5000;
 const EMOJI_REACTIONS = ["❤️", "😂", "😮", "🙌", "🔥", "😍", "👏", "💯"];
 
-function isVideoStory(mediaType?: string | null) {
-  return mediaType?.toLowerCase().startsWith("video") ?? false;
+function getVideoProgress(video: HTMLVideoElement, storyMediaUrl?: string | null) {
+  const durationHint = getStoryDurationFromUrl(video.src) ??
+    getStoryDurationFromUrl(storyMediaUrl);
+  const hasMediaDuration = Number.isFinite(video.duration) && video.duration > 0;
+  const seekableDuration = video.seekable.length > 0
+    ? video.seekable.end(video.seekable.length - 1)
+    : undefined;
+  const hasSeekableDuration = typeof seekableDuration === "number" &&
+    Number.isFinite(seekableDuration) && seekableDuration > 0;
+  const duration = hasMediaDuration
+    ? video.duration
+    : durationHint ?? (hasSeekableDuration ? seekableDuration : STORY_VIDEO_LIMIT);
+  const durationIsKnown = hasMediaDuration || durationHint !== undefined || hasSeekableDuration;
+  return Math.min((video.currentTime / duration) * 100, durationIsKnown ? 100 : 99);
 }
 
 function decodeStoryShareMetadata(mediaUrl?: string | null): { kind: "post" | "loop"; id: number } | null {
@@ -67,6 +110,73 @@ function decodeStoryShareMetadata(mediaUrl?: string | null): { kind: "post" | "l
   return null;
 }
 
+function getSharedPostMediaUrl(mediaUrl?: string | null): string | undefined {
+  if (!mediaUrl) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(mediaUrl);
+    if (Array.isArray(parsed)) {
+      const firstUrl = parsed.find((item): item is string => typeof item === "string" && item.trim().length > 0);
+      if (firstUrl) return firstUrl;
+    }
+  } catch {
+    // Older posts store one media URL as plain text.
+  }
+  return mediaUrl;
+}
+
+function getSharedPostText(content?: string | null): string {
+  return (content || "")
+    .replace(/^\[\[(?:book-meta|column-style):.*?\]\]/s, "")
+    .trim();
+}
+
+function getSharedPostStoryContent(post: SharedStoryMeta): { label: string; title: string; body: string; byline: string } {
+  const raw = post.content || post.title || "";
+
+  if (post.postType === "book") {
+    const metaMatch = raw.match(/^\[\[book-meta:(.*?)\]\]/s);
+    if (metaMatch) {
+      try {
+        const book = JSON.parse(metaMatch[1]) as { title?: string; author?: string; text?: string };
+        return {
+          label: "Kitap önerisi",
+          title: book.title?.trim() || "Kitap paylaşımı",
+          body: book.text?.trim() || "",
+          byline: book.author?.trim() || "",
+        };
+      } catch {
+        // Fall through to the legacy book-post format.
+      }
+    }
+    return {
+      label: "Kitap önerisi",
+      title: raw.replace(/^Kitap paylaşımı:\s*/i, "").trim() || "Kitap paylaşımı",
+      body: "",
+      byline: "",
+    };
+  }
+
+  const text = getSharedPostText(raw).replace(/^Fragman paylaşımı:\s*/i, "").trim();
+  const paragraphs = text.split(/\n+/).map((part) => part.trim()).filter(Boolean);
+
+  if (post.postType === "trailer") {
+    return { label: "Fragman", title: paragraphs[0] || "Yeni fragman", body: paragraphs.slice(1).join(" "), byline: "" };
+  }
+  if (post.postType === "poll") {
+    return { label: "Anket", title: paragraphs[0] || "Soru", body: paragraphs.slice(1).join(" "), byline: "" };
+  }
+  if (post.postType === "column") {
+    return { label: "Loop editoryal", title: paragraphs[0] || "Editoryal", body: paragraphs.slice(1).join(" "), byline: "" };
+  }
+  if (post.postType === "micro") {
+    return { label: "Mikro kurgu", title: paragraphs[0] || "Kısa bir hikâye", body: paragraphs.slice(1).join(" "), byline: "" };
+  }
+  if (post.mediaType?.toLowerCase().includes("video")) {
+    return { label: "Video gönderisi", title: paragraphs[0] || "Video", body: paragraphs.slice(1).join(" "), byline: "" };
+  }
+  return { label: "Gönderi", title: paragraphs[0] || "Gönderi", body: paragraphs.slice(1).join(" "), byline: "" };
+}
+
 // Module-level cache — component unmount/remount'tan bağımsız kalır.
 // key: storyId → pinned reply dizisi
 const _pinnedCache: Record<number, any[]> = {};
@@ -80,6 +190,8 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
   const [storyIdx, setStoryIdx] = useState(startStoryIndex);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [videoPlaybackError, setVideoPlaybackError] = useState(false);
   const progressRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const startTimeRef = useRef<number>(Date.now());
@@ -101,9 +213,7 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
   const [showViewers, setShowViewers] = useState(false);
   const [viewers, setViewers] = useState<any[]>([]);
   const [viewersLoading, setViewersLoading] = useState(false);
-  const [watermarkOffset, setWatermarkOffset] = useState({ right: 8, bottom: 72 });
-  const [sharedStoryMeta, setSharedStoryMeta] = useState<{ kind: "post" | "loop"; title: string; audio?: string | null; mediaUrl?: string; mediaType?: string; user?: { id?: number; displayName?: string; username?: string; avatarUrl?: string | null; badgeAssetUrl?: string | null; emblemAssetUrl?: string | null; badgeLabel?: string | null } | null } | null>(null);
-  const [loopWatermark, setLoopWatermark] = useState({ watermarkUrl: "/loop-logo.svg", mimeType: "image/svg+xml", text: "", size: 1 });
+  const [sharedStoryMeta, setSharedStoryMeta] = useState<SharedStoryMeta | null>(null);
 
   const currentGroup = groups[groupIdx];
   const currentStory = currentGroup?.stories[storyIdx];
@@ -114,15 +224,6 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
         return replyStoryId === currentStory.id && (r.pinned === true || r.is_pinned === true);
       }).slice(0, 2)
     : [];
-  useEffect(() => {
-    fetch("/api/branding/watermark", { cache: "no-store" })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => {
-        if (data?.watermarkUrl) setLoopWatermark({ watermarkUrl: data.watermarkUrl, mimeType: data.mimeType || "image/svg+xml", text: data.text ?? "", size: Number(data.size ?? 1) || 1 });
-      })
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
     const share = currentStory ? decodeStoryShareMetadata(currentStory.mediaUrl) : null;
     if (!share) {
@@ -144,7 +245,10 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
           return;
         }
 
-        const resolvedMediaUrl = share.kind === "post" ? (data?.mediaUrl || currentStory.mediaUrl) : (data?.mediaUrl || currentStory.mediaUrl);
+        const postMediaUrl = share.kind === "post" ? getSharedPostMediaUrl(data?.mediaUrl) : undefined;
+        const resolvedMediaUrl = share.kind === "post"
+          ? postMediaUrl
+          : (data?.mediaUrl || currentStory.mediaUrl);
         const resolvedMediaType = share.kind === "post" ? (data?.mediaType || currentStory.mediaType) : (data?.mediaType || currentStory.mediaType);
         const resolvedUser = share.kind === "post" ? data?.user : data?.sender;
         const sourceTitle = share.kind === "post" ? (data?.content || "Gönderi") : (data?.title || "Loop");
@@ -153,6 +257,19 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
           kind: share.kind,
           title: sourceTitle,
           audio: share.kind === "loop" ? data?.audio : null,
+          caption: share.kind === "loop" ? data?.caption : null,
+          reactionsCount: share.kind === "loop" && Array.isArray(data?.reactions) ? data.reactions.length : 0,
+          repliesCount: share.kind === "loop" && Array.isArray(data?.replies) ? data.replies.length : 0,
+          viewsCount: share.kind === "loop" && Number.isFinite(Number(data?.views)) ? Number(data.views) : undefined,
+          content: share.kind === "post" ? data?.content : null,
+          postType: share.kind === "post" ? data?.postType : null,
+          pollOptions: share.kind === "post" && Array.isArray(data?.pollOptions) ? data.pollOptions : null,
+          likeCount: share.kind === "post" ? Number(data?.likeCount) || 0 : undefined,
+          commentCount: share.kind === "post" ? Number(data?.commentCount) || 0 : undefined,
+          repostCount: share.kind === "post" ? Number(data?.repostCount) || 0 : undefined,
+          bookmarkCount: share.kind === "post" ? Number(data?.bookmarkCount) || 0 : undefined,
+          shareCount: share.kind === "post" ? Number(data?.shareCount) || 0 : undefined,
+          createdAt: share.kind === "post" ? data?.createdAt : undefined,
           mediaUrl: resolvedMediaUrl,
           mediaType: resolvedMediaType,
           user: resolvedUser || currentGroup?.user,
@@ -167,6 +284,19 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
           kind: share.kind,
           title: share.kind === "post" ? "Gönderi" : "Loop",
           audio: null,
+          caption: null,
+          reactionsCount: 0,
+          repliesCount: 0,
+          viewsCount: undefined,
+          content: null,
+          postType: null,
+          pollOptions: null,
+          likeCount: 0,
+          commentCount: 0,
+          repostCount: 0,
+          bookmarkCount: 0,
+          shareCount: 0,
+          createdAt: undefined,
           mediaUrl: currentStory.mediaUrl,
           mediaType: currentStory.mediaType,
           user: currentGroup?.user,
@@ -178,47 +308,48 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
 
   const handleSharedStoryOpen = useCallback(() => {
     const share = currentStory ? decodeStoryShareMetadata(currentStory.mediaUrl) : null;
-    if (!share) return;
-    onClose();
+    if (!share) {
+      toast({ title: "Gönderi açılamadı", description: "Paylaşılan içeriğin bağlantısı bulunamadı.", variant: "destructive" });
+      return;
+    }
     setLocation(share.kind === "post" ? `/?post=${share.id}` : `/loops?loop=${share.id}`);
-  }, [currentStory, onClose, setLocation]);
+    onClose();
+  }, [currentStory, onClose, setLocation, toast]);
 
   const togglePlayback = useCallback(() => {
-    if (!isVideoStory(currentStory?.mediaType)) return;
+    if (!isVideoStory(currentStory?.mediaType, currentStory?.mediaUrl)) return;
     setPaused((current) => !current);
-  }, [currentStory?.mediaType]);
+  }, [currentStory?.mediaType, currentStory?.mediaUrl]);
+
+  const playStoryVideo = useCallback(async () => {
+    const video = storyVideoRef.current;
+    if (!video) return;
+    setVideoPlaybackError(false);
+    try {
+      await video.play();
+    } catch {
+      video.muted = true;
+      setVideoMuted(true);
+      try {
+        await video.play();
+      } catch {
+        setVideoPlaybackError(true);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const video = storyVideoRef.current;
     if (!video) return;
     if (paused) video.pause();
-    else void video.play().catch(() => {});
-  }, [paused, currentStory?.id, sharedStoryMeta?.mediaUrl]);
+    else void playStoryVideo();
+  }, [paused, currentStory?.id, sharedStoryMeta?.mediaUrl, playStoryVideo]);
 
-  useEffect(() => {
-    const video = storyVideoRef.current;
-    const container = video?.parentElement;
-    if (!video || !container) return;
-
-    const updateWatermarkOffset = () => {
-      const videoRect = video.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      setWatermarkOffset({
-        right: Math.round(containerRect.right - videoRect.right - 56),
-        bottom: Math.max(154, Math.round(containerRect.bottom - videoRect.bottom + 154)),
-      });
-    };
-
-    updateWatermarkOffset();
-    const observer = new ResizeObserver(updateWatermarkOffset);
-    observer.observe(video);
-    observer.observe(container);
-    window.addEventListener("resize", updateWatermarkOffset);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateWatermarkOffset);
-    };
-  }, [currentStory?.id, sharedStoryMeta?.mediaUrl]);
+  const toggleVideoMute = useCallback(() => {
+    const muted = !videoMuted;
+    setVideoMuted(muted);
+    if (storyVideoRef.current) storyVideoRef.current.muted = muted;
+  }, [videoMuted]);
 
   // Lock the page behind the full-screen story viewer without losing scroll position.
   useEffect(() => {
@@ -305,7 +436,7 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
     if (!currentStory || paused) return;
     if (onView) onView(currentStory.id);
 
-    if (isVideoStory(currentStory.mediaType)) return;
+    if (isVideoStory(currentStory.mediaType, currentStory.mediaUrl)) return;
 
     startTimeRef.current = Date.now() - (pausedAtRef.current || 0);
     pausedAtRef.current = 0;
@@ -324,6 +455,28 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
 
     return () => { if (progressRef.current) clearInterval(progressRef.current); };
   }, [groupIdx, storyIdx, paused]);
+
+  useEffect(() => {
+    if (
+      !currentStory ||
+      paused ||
+      !isVideoStory(currentStory.mediaType, currentStory.mediaUrl)
+    ) return;
+
+    let frameId = 0;
+    let lastUpdate = 0;
+    const updateProgress = (timestamp: number) => {
+      if (timestamp - lastUpdate >= 1000 / 30) {
+        const video = storyVideoRef.current;
+        if (video && !video.paused) setProgress(getVideoProgress(video, currentStory.mediaUrl));
+        lastUpdate = timestamp;
+      }
+      frameId = requestAnimationFrame(updateProgress);
+    };
+
+    frameId = requestAnimationFrame(updateProgress);
+    return () => cancelAnimationFrame(frameId);
+  }, [currentStory?.id, currentStory?.mediaType, currentStory?.mediaUrl, paused, sharedStoryMeta?.mediaUrl]);
 
   // Pause when input is focused
   const handleInputFocus = () => {
@@ -466,11 +619,12 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
           {currentGroup.stories.map((_, i) => (
             <div key={i} className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-white/20">
               <div
-                className="h-full rounded-full transition-none"
+                className="h-full rounded-full"
                 style={{
                   width: i < storyIdx ? "100%" : i === storyIdx ? `${progress}%` : "0%",
                   background: "linear-gradient(90deg, #a855f7, #7c3aed, #c026d3)",
                   boxShadow: i === storyIdx ? "0 0 8px 2px #a855f7aa" : undefined,
+                  transition: "width 34ms linear",
                 }}
               />
             </div>
@@ -490,14 +644,37 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
               </AvatarFallback>
             </Avatar>
           </button>
+          <div className="flex-1 min-w-0">
+            <button
+              onClick={() => { onClose(); setLocation(`/profile/${currentGroup.user.id}`); }}
+              className="block min-w-0 text-left"
+            >
+              <UserNameWithDecorations user={currentGroup.user} showLabel className="text-white font-semibold text-sm drop-shadow [&>img]:h-4 [&>img]:w-4" />
+              <p className="text-white/70 text-xs drop-shadow">
+                {formatDistanceToNow(new Date(currentStory.createdAt), { locale: tr, addSuffix: true })}
+              </p>
+            </button>
+            {decodeStoryShareMetadata(currentStory.mediaUrl) && (
+              <button
+                type="button"
+                onClick={handleSharedStoryOpen}
+                className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-white drop-shadow"
+              >
+                {decodeStoryShareMetadata(currentStory.mediaUrl)?.kind === "loop"
+                  ? <Video className="h-4 w-4 fill-white/20" />
+                  : <ArrowUpRight className="h-4 w-4" />}
+                <span>{decodeStoryShareMetadata(currentStory.mediaUrl)?.kind === "loop" ? "Loop’ta izle" : "Gönderiyi görüntüle"}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
           <button
-            onClick={() => { onClose(); setLocation(`/profile/${currentGroup.user.id}`); }}
-            className="flex-1 min-w-0 text-left"
+            type="button"
+            onClick={toggleVideoMute}
+            aria-label={videoMuted ? "Hikaye sesini aç" : "Hikaye sesini kapat"}
+            className={`w-8 h-8 items-center justify-center text-white/80 hover:text-white transition-colors ${isVideoStory(currentStory.mediaType, currentStory.mediaUrl) ? "flex" : "hidden"}`}
           >
-            <UserNameWithDecorations user={currentGroup.user} showLabel className="text-white font-semibold text-sm drop-shadow [&>img]:h-4 [&>img]:w-4" />
-            <p className="text-white/70 text-xs drop-shadow">
-              {formatDistanceToNow(new Date(currentStory.createdAt), { locale: tr, addSuffix: true })}
-            </p>
+            {videoMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
           </button>
           <button
             onClick={onClose}
@@ -515,18 +692,38 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
         >
           {(() => {
             const share = decodeStoryShareMetadata(currentStory.mediaUrl);
+            const isTextOnlyPost = share?.kind === "post" &&
+              sharedStoryMeta?.kind === "post" &&
+              (!sharedStoryMeta.mediaUrl || sharedStoryMeta.mediaUrl.startsWith("data:image/svg+xml"));
+            if (isTextOnlyPost) {
+              return (
+                <div
+                  className="absolute inset-0 overflow-hidden bg-[#05020d]"
+                  style={{
+                    backgroundImage: "radial-gradient(ellipse at 74% 27%, rgba(91, 24, 178, 0.34), transparent 38%), radial-gradient(ellipse at 14% 64%, rgba(71, 20, 130, 0.32), transparent 42%), linear-gradient(160deg, #090411 8%, #05020d 54%, #10051d 100%)",
+                  }}
+                  aria-hidden="true"
+                >
+                  <div className="absolute -left-[38%] -top-[22%] h-[54%] w-[150%] rotate-[-19deg] rounded-[50%] border border-violet-500/25 shadow-[0_0_28px_rgba(147,51,234,0.2)]" />
+                  <div className="absolute -left-[32%] -top-[18%] h-[51%] w-[145%] rotate-[-19deg] rounded-[50%] border-t-2 border-fuchsia-500/45 blur-[1px]" />
+                  <div className="absolute -bottom-[17%] -left-[28%] h-[38%] w-[145%] rotate-[-12deg] rounded-[50%] border border-violet-500/30 shadow-[0_0_32px_rgba(147,51,234,0.22)]" />
+                  <div className="absolute -bottom-[20%] -left-[30%] h-[35%] w-[140%] rotate-[-12deg] rounded-[50%] border-t-2 border-fuchsia-500/50 blur-[1px]" />
+                  <div className="absolute inset-0 opacity-35 [background-image:radial-gradient(rgba(216,180,254,0.75)_0.7px,transparent_0.8px)] [background-size:41px_41px] [mask-image:linear-gradient(to_bottom,transparent,black_20%,black_80%,transparent)]" />
+                </div>
+              );
+            }
             const mediaUrl = share ? (sharedStoryMeta?.mediaUrl || currentStory.mediaUrl) : currentStory.mediaUrl;
             const mediaType = share ? (sharedStoryMeta?.mediaType || currentStory.mediaType) : currentStory.mediaType;
 
-            if (isVideoStory(mediaType)) {
+            if (isVideoStory(mediaType, mediaUrl)) {
               return (
                 <video
                   ref={storyVideoRef}
                   key={`${currentStory.id}-${mediaUrl}`}
                   src={mediaUrl}
-                  autoPlay
-                  muted={false}
+                  muted={videoMuted}
                   playsInline
+                  preload="auto"
                   controls={false}
                   controlsList="nodownload noplaybackrate noremoteplayback"
                   disablePictureInPicture
@@ -535,21 +732,18 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
                   onClick={togglePlayback}
                   onLoadedMetadata={(event) => {
                     const video = event.currentTarget;
-                    if (Number.isFinite(video.duration) && video.duration > 0) {
-                      setProgress(Math.min((video.currentTime / video.duration) * 100, 100));
-                    }
+                    setVideoPlaybackError(false);
+                    setProgress(getVideoProgress(video, currentStory.mediaUrl));
                   }}
+                  onError={() => setVideoPlaybackError(true)}
                   onTimeUpdate={(event) => {
-                    const video = event.currentTarget;
-                    if (Number.isFinite(video.duration) && video.duration > 0) {
-                      setProgress(Math.min((video.currentTime / video.duration) * 100, 100));
-                    }
+                    setProgress(getVideoProgress(event.currentTarget, currentStory.mediaUrl));
                   }}
                   onEnded={() => {
                     setProgress(100);
                     goNext();
                   }}
-                  className="w-full h-full object-contain"
+                  className={`w-full h-full ${decodeStoryShareMetadata(currentStory.mediaUrl) ? "object-cover" : "object-contain"}`}
                 />
               );
             }
@@ -559,12 +753,19 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
                 key={`${currentStory.id}-${mediaUrl}`}
                 src={mediaUrl}
                 alt="Story"
-                className="w-full h-full object-contain"
+                className={`w-full h-full ${decodeStoryShareMetadata(currentStory.mediaUrl)?.kind === "post" ? "object-cover" : "object-contain"}`}
               />
             );
           })()}
 
-          {currentStory.storyText && isVideoStory(currentStory.mediaType) && decodeStoryShareMetadata(currentStory.mediaUrl)?.kind !== "loop" && (
+          {isVideoStory(currentStory.mediaType, currentStory.mediaUrl) && videoPlaybackError && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/75 px-8 text-center text-white" role="alert">
+              <p className="text-sm">Video oynatılamadı.</p>
+              <button type="button" onClick={() => void playStoryVideo()} className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-black">Tekrar dene</button>
+            </div>
+          )}
+
+          {currentStory.storyText && isVideoStory(currentStory.mediaType, currentStory.mediaUrl) && decodeStoryShareMetadata(currentStory.mediaUrl)?.kind !== "loop" && (
             <div
               className="pointer-events-none absolute left-1/2 top-[38%] z-10 max-w-[78%] -translate-x-1/2 -translate-y-1/2 rounded-[0.35em] px-[0.55em] py-[0.35em] text-center text-[clamp(1.1rem,5vw,2rem)] font-bold leading-tight drop-shadow-lg"
               style={{
@@ -576,58 +777,250 @@ export function StoryViewer({ groups, startGroupIndex, startStoryIndex = 0, onCl
             </div>
           )}
 
-          {decodeStoryShareMetadata(currentStory.mediaUrl) && sharedStoryMeta && (
-            <div className="pointer-events-none absolute left-5 top-20 z-20 max-w-[calc(100%-2.5rem)] text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]">
-              <div className="flex items-center gap-2.5">
-                <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-white/80 bg-black/20 shadow-lg">
-                  {sharedStoryMeta.user?.avatarUrl ? (
-                    <img src={sharedStoryMeta.user.avatarUrl} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-xs font-bold text-white/90">{(sharedStoryMeta.user?.displayName || sharedStoryMeta.user?.username || "U").charAt(0).toUpperCase()}</div>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <UserNameWithDecorations user={sharedStoryMeta.user} showLabel className="max-w-full truncate text-[13px] font-bold text-white [&>img]:h-4 [&>img]:w-4" />
-                  <p className="mt-1 flex max-w-full items-center gap-1 text-[10px] text-white/75">
-                    <Music2 className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{sharedStoryMeta.audio || "Orijinal ses"}</span>
-                  </p>
-                </div>
-              </div>
-            </div>
+          {sharedStoryMeta?.kind === "post" && (
+            <>
+              {(() => {
+                const isTextOnlyPost = !sharedStoryMeta.mediaUrl ||
+                  sharedStoryMeta.mediaUrl.startsWith("data:image/svg+xml");
+                const postCopy = getSharedPostStoryContent(sharedStoryMeta);
+                const isBook = sharedStoryMeta.postType === "book";
+                const isEditorial = sharedStoryMeta.postType === "column";
+                const isMicro = sharedStoryMeta.postType === "micro";
+                const isTrailer = sharedStoryMeta.postType === "trailer";
+                const isPoll = sharedStoryMeta.postType === "poll";
+                const isVideoPost = !isTrailer && !isBook && isVideoStory(sharedStoryMeta.mediaType, sharedStoryMeta.mediaUrl);
+                const authorName = sharedStoryMeta.user?.displayName || sharedStoryMeta.user?.username || "Loop kullanıcısı";
+                const createdAt = sharedStoryMeta.createdAt ? new Date(sharedStoryMeta.createdAt) : null;
+                const postAge = createdAt && !Number.isNaN(createdAt.getTime())
+                  ? formatDistanceToNow(createdAt, { locale: tr, addSuffix: true })
+                  : "";
+                const accent = isBook
+                  ? "text-amber-100"
+                  : isEditorial
+                    ? "text-amber-900"
+                    : isMicro
+                      ? "text-teal-100"
+                      : isPoll
+                        ? "text-indigo-100"
+                        : isTrailer
+                          ? "text-sky-100"
+                          : isVideoPost
+                            ? "text-violet-100"
+                            : "text-white";
+                const authorSize = isTextOnlyPost ? "h-12 w-12" : "h-10 w-10";
+                const bodyText = postCopy.body;
+                const placement = isEditorial || isMicro || isPoll
+                  ? "left-4 right-4 top-1/2 bottom-auto -translate-y-1/2"
+                  : isBook
+                    ? "left-1/2 right-auto bottom-[8.75rem] w-[min(86%,340px)] -translate-x-1/2"
+                    : "left-4 right-4 bottom-[8.75rem]";
+
+                return (
+                  <>
+                    {!isTextOnlyPost && (
+                      <div className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 ${isEditorial ? "h-[76%]" : "h-[68%]"} bg-gradient-to-t from-black/95 via-black/70 to-transparent`} />
+                    )}
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleSharedStoryOpen();
+                      }}
+                      aria-label="Orijinal gönderiyi görüntüle"
+                      className={`pointer-events-auto absolute ${placement} z-20 max-h-[calc(100%-12rem)] cursor-pointer overflow-y-auto overscroll-contain rounded-2xl text-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${isEditorial ? "border border-amber-900/10 bg-[#f3ecdf] px-5 py-5 text-stone-950 shadow-2xl" : isMicro ? "border border-teal-100/20 bg-teal-950/65 px-5 py-5 text-white shadow-[0_18px_70px_rgba(0,0,0,0.55)] backdrop-blur-md" : isPoll ? "border border-indigo-200/30 bg-[radial-gradient(ellipse_at_top,#4338ca_0%,#1e1b4b_56%,#09090b_100%)] px-5 py-5 text-white shadow-[0_18px_70px_rgba(49,46,129,0.5)]" : isBook ? "border border-amber-200/40 bg-gradient-to-br from-amber-950/95 via-stone-950/90 to-black/95 px-5 py-5 text-white shadow-[0_20px_70px_rgba(0,0,0,0.65)]" : isTrailer ? "border-l-4 border-sky-300 bg-gradient-to-r from-black/90 via-black/70 to-transparent px-5 py-4 text-white" : isTextOnlyPost ? "bg-black/10 px-4 py-4 text-white" : "px-2 py-3 text-white"}`}
+                    >
+                      <span className={`mb-3 flex min-w-0 items-center gap-3 ${isMicro ? "justify-center text-center" : ""}`}>
+                        <span className={`${authorSize} shrink-0 overflow-hidden rounded-full border border-white/80 bg-black/35 shadow-lg ${isTextOnlyPost ? "ring-1 ring-fuchsia-400/70" : ""}`}>
+                          {sharedStoryMeta.user?.avatarUrl ? (
+                            <img src={sharedStoryMeta.user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center text-base font-bold">
+                              {authorName.charAt(0).toUpperCase()}
+                            </span>
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline gap-2">
+                            <span className={`truncate text-base font-bold ${isEditorial ? "text-stone-950" : ""}`}>{authorName}</span>
+                            {postAge && <span className={`shrink-0 text-xs ${isEditorial ? "text-stone-500" : "text-white/65"}`}>{postAge}</span>}
+                          </span>
+                          {sharedStoryMeta.user?.username && (
+                            <span className={`mt-0.5 block truncate text-sm ${isEditorial ? "text-stone-500" : "text-white/65"}`}>@{sharedStoryMeta.user.username}</span>
+                          )}
+                        </span>
+                      </span>
+
+                      <span className={`mb-2 block h-[2px] w-20 rounded-full bg-gradient-to-r ${isBook ? "from-amber-300 to-transparent" : isEditorial ? "from-amber-800 to-transparent" : isMicro ? "from-teal-300 to-transparent" : isPoll ? "from-indigo-300 to-transparent" : isTrailer ? "from-sky-300 to-transparent" : "from-fuchsia-500 to-transparent"}`} />
+                      <span className={`mb-1.5 block text-[10px] font-bold uppercase tracking-[0.18em] ${accent} ${isMicro ? "text-center" : ""}`}>
+                        {postCopy.label}
+                      </span>
+
+                      {isBook ? (
+                        <span className="relative block min-w-0 overflow-hidden rounded-r-xl border-y border-r border-amber-100/30 bg-gradient-to-br from-amber-900/60 via-stone-950/45 to-black/30 py-4 pl-5 pr-4 shadow-inner">
+                          <span className="absolute inset-y-0 left-0 w-2 bg-gradient-to-b from-amber-300 via-amber-700 to-amber-950" />
+                          <span className="mb-3 block text-[9px] font-semibold uppercase tracking-[0.24em] text-amber-200/75">LOOP · OKUMA KULÜBÜ</span>
+                          <span className="block max-h-20 overflow-hidden break-words font-serif text-[clamp(1.3rem,5vw,1.85rem)] font-semibold leading-tight [overflow-wrap:anywhere]">
+                            {postCopy.title}
+                          </span>
+                          {postCopy.byline && <span className="mt-1.5 block truncate text-xs font-medium text-amber-100/80">{postCopy.byline}</span>}
+                          {bodyText && <span className="mt-3 line-clamp-3 block break-words border-t border-amber-100/20 pt-2 text-xs leading-5 text-white/85 [overflow-wrap:anywhere]">{bodyText}</span>}
+                        </span>
+                      ) : isEditorial ? (
+                        <span className="block min-w-0 border-y border-stone-300 py-3">
+                          <span className="mb-2 flex items-center gap-2 text-[9px] font-bold uppercase tracking-[0.2em] text-amber-800"><span className="h-px w-5 bg-amber-800" /> FİKİR · KÜLTÜR · YAŞAM</span>
+                          <span className="line-clamp-3 block break-words font-serif text-[clamp(1.45rem,5.5vw,2rem)] font-semibold leading-[1.08] [overflow-wrap:anywhere]">
+                            {postCopy.title}
+                          </span>
+                          {bodyText && <span className="mt-3 line-clamp-5 block break-words font-serif text-sm leading-6 text-stone-700 [overflow-wrap:anywhere]">{bodyText}</span>}
+                          <span className="mt-3 block text-[9px] font-semibold uppercase tracking-[0.18em] text-stone-500">LOOP DERGİ · EDİTORYAL</span>
+                        </span>
+                      ) : isMicro ? (
+                        <span className="block min-w-0 text-center">
+                          <span aria-hidden="true" className="mb-1 block font-serif text-5xl leading-[0.7] text-teal-200/70">“</span>
+                          <span className="line-clamp-5 block break-words font-serif text-[clamp(1.45rem,5.8vw,2rem)] italic leading-[1.3] [overflow-wrap:anywhere]">
+                            {postCopy.title}
+                          </span>
+                          {bodyText && <span className="mx-auto mt-3 block max-w-[30ch] line-clamp-5 break-words font-serif text-sm leading-6 text-teal-50/80 [overflow-wrap:anywhere]">{bodyText}</span>}
+                          <span className="mx-auto mt-4 block h-px w-10 bg-teal-200/70" />
+                        </span>
+                      ) : isPoll ? (
+                        <span className="block min-w-0">
+                          <span className="mb-3 flex items-center justify-between gap-3 text-indigo-200">
+                            <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.18em]"><BarChart3 className="h-4 w-4" /> TOPLULUK OYLAMASI</span>
+                            <span className="rounded-full border border-indigo-200/30 px-2 py-1 text-[9px] font-semibold">ANKET</span>
+                          </span>
+                          <span className="line-clamp-3 block break-words text-[clamp(1.35rem,5.2vw,1.8rem)] font-bold leading-tight [overflow-wrap:anywhere]">
+                            {postCopy.title}
+                          </span>
+                          {sharedStoryMeta.pollOptions?.length ? (
+                            <span className="mt-4 grid min-w-0 gap-2.5">
+                              {sharedStoryMeta.pollOptions.slice(0, 3).map((option, index) => (
+                                <span key={`${index}-${option}`} className="flex min-w-0 items-center gap-3 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-3">
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-300/15 text-xs font-bold text-indigo-100">{String.fromCharCode(65 + index)}</span>
+                                  <span className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-5 text-white/95 [overflow-wrap:anywhere]">{option}</span>
+                                </span>
+                              ))}
+                            </span>
+                          ) : (
+                            <span className="mt-2 block text-xs text-white/65">Seçenekleri görmek için ankete dokun</span>
+                          )}
+                        </span>
+                      ) : isTrailer ? (
+                        <span className="block min-w-0">
+                          <span className="mb-2 block text-[9px] font-bold uppercase tracking-[0.24em] text-sky-200">YAKINDA · RESMÎ FRAGMAN</span>
+                          <span className="line-clamp-2 block break-words text-[clamp(1.5rem,5.8vw,2.1rem)] font-black uppercase leading-[0.98] tracking-tight [overflow-wrap:anywhere]">{postCopy.title}</span>
+                          {bodyText && <span className="mt-2 line-clamp-2 block break-words text-xs leading-5 text-white/75 [overflow-wrap:anywhere]">{bodyText}</span>}
+                          <span className="mt-3 inline-flex items-center gap-2 rounded-full bg-sky-300 px-4 py-2 text-xs font-bold text-slate-950 shadow-[0_0_24px_rgba(125,211,252,0.35)]">
+                            <Play className="h-3.5 w-3.5 fill-current" /> Fragmanı görüntüle
+                          </span>
+                        </span>
+                      ) : isVideoPost ? (
+                        <span className="block min-w-0">
+                          <span className="line-clamp-2 block break-words text-[clamp(1.2rem,4.7vw,1.7rem)] font-bold leading-tight [overflow-wrap:anywhere]">{postCopy.title}</span>
+                          {bodyText && <span className="mt-1.5 line-clamp-3 block break-words text-sm leading-5 text-white/85 [overflow-wrap:anywhere]">{bodyText}</span>}
+                          <span className="mt-2 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.15em] text-violet-100">
+                            <Video className="h-3.5 w-3.5" /> Video paylaşımı
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="block min-w-0">
+                          <span className={`block break-words [overflow-wrap:anywhere] ${isTextOnlyPost ? "line-clamp-5 text-[clamp(1.15rem,4.8vw,1.65rem)] font-medium leading-[1.4]" : "line-clamp-3 text-[clamp(1.2rem,4.8vw,1.8rem)] font-semibold leading-tight"}`}>
+                            {postCopy.title}
+                          </span>
+                          {bodyText && <span className="mt-2 line-clamp-3 block break-words text-sm leading-5 text-white/85 [overflow-wrap:anywhere]">{bodyText}</span>}
+                        </span>
+                      )}
+
+                      <span className={`my-3 block h-px w-full bg-gradient-to-r ${isBook ? "from-amber-300/70" : isEditorial ? "from-amber-800/50" : isMicro ? "from-teal-300/70" : isPoll ? "from-indigo-300/70" : isTrailer ? "from-sky-300/70" : "from-fuchsia-500/70"} via-white/20 to-transparent`} />
+                      <span className={`flex min-w-0 items-center justify-between gap-2 ${accent}`}>
+                        <span className="flex min-w-0 items-center gap-1.5"><MessageCircle className="h-4 w-4 shrink-0" /><span className="text-[11px]">{(sharedStoryMeta.commentCount ?? 0).toLocaleString()}</span></span>
+                        <span className="flex min-w-0 items-center gap-1.5"><Repeat2 className="h-4 w-4 shrink-0" /><span className="text-[11px]">{(sharedStoryMeta.repostCount ?? 0).toLocaleString()}</span></span>
+                        <span className="flex min-w-0 items-center gap-1.5"><Heart className="h-4 w-4 shrink-0" /><span className="text-[11px]">{(sharedStoryMeta.likeCount ?? 0).toLocaleString()}</span></span>
+                        <Bookmark className="h-4 w-4 shrink-0" />
+                        <span className="flex min-w-0 items-center gap-1.5"><Send className="h-4 w-4 shrink-0" /><span className="text-[11px]">{(sharedStoryMeta.shareCount ?? 0).toLocaleString()}</span></span>
+                      </span>
+                      <span className={`mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-center text-[10px] font-semibold ${isEditorial ? "border-amber-900/20 bg-amber-900/5 text-stone-600" : "border-white/25 bg-black/20 text-white/85"}`}>
+                        <ArrowUpRight className="h-3.5 w-3.5" /> Görüntülemek için dokun
+                      </span>
+                    </button>
+                  </>
+                );
+              })()}
+            </>
           )}
 
-          {decodeStoryShareMetadata(currentStory.mediaUrl)?.kind === "loop" && (
-            <div
-              className="pointer-events-none absolute z-20 flex items-end gap-1.5 opacity-90 drop-shadow-[0_1px_5px_rgba(0,0,0,0.75)]"
-              style={{ right: `${watermarkOffset.right}px`, bottom: `${watermarkOffset.bottom}px` }}
-            >
-              {loopWatermark.text && <span className="text-[10px] font-black tracking-[0.08em] text-white/90">{loopWatermark.text}</span>}
-              {loopWatermark.mimeType.startsWith("video/") ? (
-                <video
-                  src={loopWatermark.watermarkUrl}
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  controls={false}
-                  controlsList="nodownload noplaybackrate noremoteplayback"
-                  disablePictureInPicture
-                  draggable={false}
-                  onContextMenu={(event) => event.preventDefault()}
-                  className="rounded-md object-contain"
-                  style={{ width: `${Math.max(40, Math.round(110 * (loopWatermark.size || 1)))}px`, height: `${Math.max(18, Math.round(30 * (loopWatermark.size || 1)))}px` }}
-                />
-              ) : (
-                <img
-                  src={loopWatermark.watermarkUrl}
-                  alt="Loops"
-                  className="rounded-md object-contain"
-                  style={{ width: `${Math.max(40, Math.round(110 * (loopWatermark.size || 1)))}px`, height: `${Math.max(18, Math.round(30 * (loopWatermark.size || 1)))}px` }}
-                />
+          {sharedStoryMeta?.kind === "loop" && (
+            <>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleSharedStoryOpen();
+                }}
+                aria-label="Loop etkileşimlerini görüntüle"
+                className="pointer-events-auto absolute right-3 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-5 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]"
+              >
+                <span className="flex flex-col items-center gap-1">
+                  <Heart className="h-7 w-7" />
+                  <span className="text-[11px] font-semibold">{(sharedStoryMeta.reactionsCount ?? 0).toLocaleString()}</span>
+                </span>
+                <span className="flex flex-col items-center gap-1">
+                  <MessageCircle className="h-7 w-7" />
+                  <span className="text-[11px] font-semibold">{(sharedStoryMeta.repliesCount ?? 0).toLocaleString()}</span>
+                </span>
+                <span className="flex flex-col items-center gap-1">
+                  <Share2 className="h-7 w-7" />
+                </span>
+                <span className="flex flex-col items-center gap-1">
+                  <Bookmark className="h-7 w-7" />
+                </span>
+              </button>
+
+              {paused && isVideoStory(sharedStoryMeta.mediaType, sharedStoryMeta.mediaUrl) && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPaused(false);
+                  }}
+                  aria-label="Loop videosunu oynat"
+                  className="pointer-events-auto absolute left-1/2 top-1/2 z-20 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-violet-500 bg-black/35 text-white shadow-[0_0_24px_rgba(168,85,247,0.65)] backdrop-blur-sm"
+                >
+                  <Play className="ml-1 h-8 w-8 fill-white" />
+                </button>
               )}
-            </div>
+
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleSharedStoryOpen();
+                }}
+                aria-label="Loop videosunu Loop'ta aç"
+                className="pointer-events-auto absolute bottom-[8.75rem] left-4 z-20 max-w-[calc(100%-5rem)] text-left text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]"
+              >
+                <span className="mb-1 flex items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/80 bg-black/30">
+                    {sharedStoryMeta.user?.avatarUrl ? (
+                      <img src={sharedStoryMeta.user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="text-xs font-bold">{(sharedStoryMeta.user?.displayName || sharedStoryMeta.user?.username || "L").charAt(0).toUpperCase()}</span>
+                    )}
+                  </span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-sm font-bold">{sharedStoryMeta.user?.displayName || sharedStoryMeta.user?.username || "Loop kullanıcısı"}</span>
+                    {sharedStoryMeta.user?.username && <span className="text-xs text-white/75">@{sharedStoryMeta.user.username}</span>}
+                  </span>
+                </span>
+                {(sharedStoryMeta.caption || sharedStoryMeta.title) && (
+                  <span className="line-clamp-2 block pl-10 text-[13px] leading-5">
+                    {sharedStoryMeta.caption || sharedStoryMeta.title}
+                  </span>
+                )}
+              </button>
+            </>
           )}
+
         </div>
 
         {/* Tap zones */}

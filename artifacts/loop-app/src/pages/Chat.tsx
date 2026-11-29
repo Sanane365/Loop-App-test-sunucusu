@@ -109,6 +109,12 @@ export default function Chat() {
     query: { queryKey: chatMessagesQueryKey, retry: false },
   });
   type ChatMessageItem = NonNullable<typeof messages>[number];
+  type ChatMessageLiker = { id: number; displayName: string; avatarUrl: string | null; emoji: string };
+  type ChatMessageWithLikes = ChatMessageItem & {
+    likeCount?: number;
+    reactionEmoji?: string | null;
+    likers?: ChatMessageLiker[];
+  };
   const sendMutation = useSendChatMessage();
   const queryClient = useQueryClient();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -965,6 +971,34 @@ export default function Chat() {
           ) : (
             messages?.map((msg, idx) => {
               const isMe = msg.userId === user?.id;
+              const likedMessage = msg as ChatMessageWithLikes;
+              const messageLikers = likedMessage.likers ?? [];
+              const messageLikeCount = likedMessage.likeCount ?? 0;
+              const messageReactionBadge = messageLikeCount > 0 ? (
+                <div
+                  aria-label={`${messageLikeCount} beğeni`}
+                  className={`pointer-events-none mt-1 flex w-fit items-center rounded-full border border-border/60 bg-card/95 px-0.5 py-0.5 shadow-sm ${isMe ? "self-end" : "self-start"}`}
+                >
+                  {messageLikers.slice(0, 3).map((liker) => (
+                    <span key={liker.id} className="relative -ml-1 first:ml-0">
+                      <Avatar className="h-[18px] w-[18px] border border-background shadow-sm">
+                        <AvatarImage src={liker.avatarUrl || ""} />
+                        <AvatarFallback className="bg-primary/10 text-[7px] font-bold text-primary">
+                          {(liker.displayName || "?").charAt(0).toUpperCase()}
+                        </AvatarFallback>
+                      </Avatar>
+                      <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-background text-[7px] leading-none shadow-sm">
+                        {liker.emoji || likedMessage.reactionEmoji || doubleTapEmoji}
+                      </span>
+                    </span>
+                  ))}
+                  {messageLikeCount > messageLikers.length && (
+                    <span className="ml-0.5 px-0.5 text-[9px] font-medium text-muted-foreground">
+                      +{messageLikeCount - messageLikers.length}
+                    </span>
+                  )}
+                </div>
+              ) : null;
               const isBobi = String(msg.type) === "bobi" || msg.user?.username?.toLowerCase() === "bobi";
               const isModi = String(msg.type) === "modi" || msg.user?.username?.toLowerCase() === "modi";
               const prevMsg = messages[idx - 1];
@@ -1004,7 +1038,7 @@ export default function Chat() {
                     </Avatar>
                   </button>
 
-                  <div className={`flex flex-col ${isMe ? "items-end" : "items-start"} max-w-[72%]`}>
+                  <div className={`flex min-w-0 flex-col ${isMe ? "items-end" : "items-start"} max-w-[72%]`}>
                     {/* Sender name (only first in group) */}
                     {!isMe && !sameUserAsPrev && (
                       <button
@@ -1058,13 +1092,7 @@ export default function Chat() {
                             return renderMessage(c);
                           })()}
                         </div>
-                        {/* Like count if any */}
-                        {(msg as any).likeCount > 0 && (
-                          <div className="flex items-center gap-1 mt-1 ml-1">
-                            <span className="text-sm leading-none">{(msg as any).reactionEmoji || doubleTapEmoji}</span>
-                            <span className="text-xs text-muted-foreground">{(msg as any).likeCount}</span>
-                          </div>
-                        )}
+                        {messageReactionBadge}
                         {/* Timestamp */}
                         <span className="text-[10px] text-muted-foreground mt-0.5 mx-1">
                           {formatMsgTime(msg.createdAt)}
@@ -1074,23 +1102,27 @@ export default function Chat() {
 
                     {/* Image */}
                     {(msg.type as string) === "image" && msg.content && (
-                      <div className="rounded-2xl overflow-hidden border border-border max-w-[220px] shadow-sm">
-                        <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                      <div className="flex w-fit max-w-[220px] flex-col">
+                        <div className="rounded-2xl overflow-hidden border border-border shadow-sm">
+                          <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                        </div>
+                        {messageReactionBadge}
                         <div className="text-[10px] text-muted-foreground px-3 py-1">{formatMsgTime(msg.createdAt)}</div>
                       </div>
                     )}
 
                     {/* GIF */}
                     {msg.type === "gif" && msg.gifUrl && (
-                      <div>
+                      <div className="flex w-fit max-w-[200px] flex-col">
                         <img src={msg.gifUrl} alt="GIF" className="rounded-2xl max-w-[200px] h-auto border border-border shadow-sm" />
+                        {messageReactionBadge}
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
                     )}
 
                     {/* Voice */}
                     {msg.type === "voice" && msg.voiceUrl && (
-                      <div>
+                      <div className="flex w-fit flex-col">
                         <button
                           onClick={() => handlePlayVoice(msg.id, msg.voiceUrl!)}
                           className={`px-4 py-3 rounded-3xl flex items-center gap-3 transition-colors shadow-sm ${
@@ -1112,6 +1144,7 @@ export default function Chat() {
                           </div>
                           <span className="text-xs font-mono text-muted-foreground">{msg.voiceDuration || 0}s</span>
                         </button>
+                        {messageReactionBadge}
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
                     )}
