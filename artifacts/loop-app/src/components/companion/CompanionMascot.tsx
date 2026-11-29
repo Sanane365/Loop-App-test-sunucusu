@@ -667,11 +667,12 @@ export default function CompanionMascot({
         {/* ── name bubble ─────────────────────────────────────────── */}
         {showBubble && !renaming && (
           <div
-            className="absolute -top-11 left-1/2 -translate-x-1/2 whitespace-nowrap flex items-center gap-2 px-3 py-1.5 rounded-xl animate-in fade-in-0 zoom-in-95 duration-200"
+            className="pointer-events-auto absolute -top-11 left-1/2 -translate-x-1/2 whitespace-nowrap flex items-center gap-2 px-3 py-1.5 rounded-xl animate-in fade-in-0 zoom-in-95 duration-200"
             style={{ background:"rgba(18,9,36,0.9)", backdropFilter:"blur(10px)", border:"1px solid rgba(139,92,246,0.4)" }}
           >
             <span className="text-[12px] font-black text-white tracking-wide">{name || "Yoldaşım"}</span>
             <button
+              type="button"
               className="text-purple-300 hover:text-purple-100 transition-colors"
               onClick={e => { e.stopPropagation(); setDraft(name); setRenaming(true); }}
             >
@@ -683,7 +684,7 @@ export default function CompanionMascot({
         {/* ── rename input ─────────────────────────────────────────── */}
         {renaming && (
           <div
-            className="absolute -top-12 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl animate-in fade-in-0 zoom-in-95 duration-150"
+            className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl animate-in fade-in-0 zoom-in-95 duration-150"
             style={{ background:"rgba(14,7,30,0.96)", border:"1px solid rgba(139,92,246,0.7)", minWidth:148 }}
           >
             <input
@@ -691,11 +692,11 @@ export default function CompanionMascot({
               onChange={e => setDraft(e.target.value)}
               onKeyDown={e => { if (e.key==="Enter") submitName(); if (e.key==="Escape") setRenaming(false); }}
               maxLength={16} placeholder="İsim gir..."
-              className="flex-1 bg-transparent text-white text-[12px] font-bold outline-none placeholder:text-white/30"
+              className="flex-1 select-text bg-transparent text-white text-[12px] font-bold outline-none placeholder:text-white/30"
               style={{ width:88 }}
             />
-            <button onClick={submitName}               className="text-emerald-400 hover:text-emerald-200 transition-colors"><Check className="w-3.5 h-3.5"/></button>
-            <button onClick={() => setRenaming(false)} className="text-white/30  hover:text-white/60  transition-colors"><X    className="w-3 h-3"/></button>
+            <button type="button" onClick={submitName}               className="text-emerald-400 hover:text-emerald-200 transition-colors"><Check className="w-3.5 h-3.5"/></button>
+            <button type="button" onClick={() => setRenaming(false)} className="text-white/30  hover:text-white/60  transition-colors"><X    className="w-3 h-3"/></button>
           </div>
         )}
 
