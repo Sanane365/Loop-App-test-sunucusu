@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { db, ensureMessageLikesTable } from "@workspace/db";
 import { directMessagesTable, usersTable, dmGroupsTable, dmGroupMembersTable, dmGroupMessagesTable } from "@workspace/db";
-import { eq, or, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, or, and, asc, desc, gt, sql, inArray } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import multer from "multer";
 import path from "path";
@@ -57,19 +57,51 @@ export const ensureDmStickersTable = db.execute(sql`
     )
   `));
 
-async function messageLikeData(type: "dm" | "group", messageId: number, userId: number) {
+interface MessageLikeData {
+  likeCount: number;
+  isLiked: boolean;
+  likedEmoji: string | null;
+  reactionEmoji: string;
+}
+
+const emptyMessageLikeData: MessageLikeData = {
+  likeCount: 0,
+  isLiked: false,
+  likedEmoji: null,
+  reactionEmoji: "❤️",
+};
+
+async function loadMessageLikeData(type: "dm" | "group", messageIds: number[], userId: number) {
+  const result = new Map<number, MessageLikeData>();
+  for (const messageId of messageIds) result.set(messageId, emptyMessageLikeData);
+  if (messageIds.length === 0) return result;
+
   await ensureMessageLikesTable();
-  const [count, liked, reaction] = await Promise.all([
-    db.execute(sql`SELECT count(*)::int AS count FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId}`),
-    db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId} AND user_id = ${userId}`),
-    db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId} ORDER BY created_at DESC LIMIT 1`),
-  ]);
-  return {
-    likeCount: Number(count.rows[0]?.count ?? 0),
-    isLiked: liked.rows.length > 0,
-    likedEmoji: liked.rows[0]?.emoji ?? null,
-    reactionEmoji: reaction.rows[0]?.emoji ?? "❤️",
-  };
+  const rows = await db.execute(sql`
+    SELECT
+      message_id AS "messageId",
+      count(*)::int AS "likeCount",
+      bool_or(user_id = ${userId}) AS "isLiked",
+      (array_agg(emoji ORDER BY created_at DESC))[1] AS "reactionEmoji",
+      (array_agg(emoji ORDER BY created_at DESC) FILTER (WHERE user_id = ${userId}))[1] AS "likedEmoji"
+    FROM message_likes
+    WHERE message_type = ${type} AND message_id = ANY(${messageIds}::int[])
+    GROUP BY message_id
+  `);
+  for (const row of rows.rows) {
+    result.set(Number(row.messageId), {
+      likeCount: Number(row.likeCount ?? 0),
+      isLiked: Boolean(row.isLiked),
+      likedEmoji: row.likedEmoji == null ? null : String(row.likedEmoji),
+      reactionEmoji: String(row.reactionEmoji ?? "❤️"),
+    });
+  }
+  return result;
+}
+
+async function messageLikeData(type: "dm" | "group", messageId: number, userId: number) {
+  const result = await loadMessageLikeData(type, [messageId], userId);
+  return result.get(messageId) ?? emptyMessageLikeData;
 }
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -169,16 +201,30 @@ const parseInstantShareUpload: import("express").RequestHandler = (req, res, nex
   });
 };
 
+let dmModerationSchemaReady: Promise<void> | undefined;
+
+function ensureDmModerationSchema() {
+  if (!dmModerationSchemaReady) {
+    dmModerationSchemaReady = Promise.all([
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_settings (id boolean PRIMARY KEY DEFAULT true, enabled boolean NOT NULL DEFAULT true, spam_window_seconds integer NOT NULL DEFAULT 30, abilities text NOT NULL DEFAULT '')`),
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_words (id serial PRIMARY KEY, word text NOT NULL UNIQUE, created_at timestamp NOT NULL DEFAULT now())`),
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_reports (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, source text NOT NULL, message text NOT NULL, matched_word text, confidence text NOT NULL DEFAULT 'high', status text NOT NULL DEFAULT 'open', decided_by integer REFERENCES users(id), decision text, created_at timestamp NOT NULL DEFAULT now(), decided_at timestamp)`),
+    ]).then(() => undefined).catch((error) => {
+      dmModerationSchemaReady = undefined;
+      throw error;
+    });
+  }
+  return dmModerationSchemaReady;
+}
+
 async function moderateDmMessage(userId: number, content: string) {
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_settings (id boolean PRIMARY KEY DEFAULT true, enabled boolean NOT NULL DEFAULT true, spam_window_seconds integer NOT NULL DEFAULT 30, abilities text NOT NULL DEFAULT '')`);
+  await ensureDmModerationSchema();
   const settings = await db.execute(sql`SELECT enabled, abilities FROM bobi_settings WHERE id = true`);
   if (settings.rows[0]?.enabled === false) return null;
   const behaviorText = String(settings.rows[0]?.abilities ?? "").toLocaleLowerCase("tr-TR");
   if (/(dm|özel mesaj).*(kapat|etme|denetleme)/.test(behaviorText)) return null;
   const muteMatch = behaviorText.match(/(\d+)\s*(dk|dakika|dakikalık)\s*(sustur|mute)/);
   const muteMinutes = Math.min(1440, Math.max(1, Number(muteMatch?.[1] ?? 5)));
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_words (id serial PRIMARY KEY, word text NOT NULL UNIQUE, created_at timestamp NOT NULL DEFAULT now())`);
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_reports (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, source text NOT NULL, message text NOT NULL, matched_word text, confidence text NOT NULL DEFAULT 'high', status text NOT NULL DEFAULT 'open', decided_by integer REFERENCES users(id), decision text, created_at timestamp NOT NULL DEFAULT now(), decided_at timestamp)`);
   const words = await db.execute(sql`SELECT word FROM bobi_words`);
   const normalize = (value: string) => value.toLocaleLowerCase("tr-TR").replace(/[^\p{L}\p{N}]+/gu, " ");
   const matched = words.rows.map((row) => String(row.word)).find((word) => normalize(content).includes(normalize(word)));
@@ -194,8 +240,21 @@ async function moderateDmMessage(userId: number, content: string) {
   return { reason: `Bobi: yasaklı kelime nedeniyle DM erişimin ${muteMinutes} dakika kısıtlandı.` };
 }
 
-async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, viewerId: number) {
-  const sender = await getUserWithStats(msg.senderId, viewerId);
+async function getDmSender(userId: number) {
+  const [sender] = await db.select({
+    id: usersTable.id,
+    username: usersTable.username,
+    displayName: usersTable.displayName,
+    avatarUrl: usersTable.avatarUrl,
+  }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+  return sender ?? null;
+}
+
+function formatDmMessage(
+  msg: typeof directMessagesTable.$inferSelect,
+  sender: Awaited<ReturnType<typeof getDmSender>> | null,
+  likes: MessageLikeData,
+) {
   return {
     id: msg.id,
     senderId: msg.senderId,
@@ -206,10 +265,35 @@ async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, viewe
     voiceUrl: msg.voiceUrl,
     voiceDuration: msg.voiceDuration,
     isRead: msg.isRead,
-    sender: sender ?? null,
+    sender,
     createdAt: msg.createdAt.toISOString(),
-    ...(await messageLikeData("dm", msg.id, viewerId)),
+    ...likes,
   };
+}
+
+async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, _viewerId: number) {
+  const [sender, likes] = await Promise.all([
+    getDmSender(msg.senderId),
+    loadMessageLikeData("dm", [msg.id], _viewerId),
+  ]);
+  return formatDmMessage(msg, sender, likes.get(msg.id) ?? emptyMessageLikeData);
+}
+
+async function enrichMessages(messages: (typeof directMessagesTable.$inferSelect)[], viewerId: number) {
+  if (messages.length === 0) return [];
+  const senderIds = [...new Set(messages.map(message => message.senderId))];
+  const [senders, likes] = await Promise.all([
+    Promise.all(senderIds.map(getDmSender)),
+    loadMessageLikeData("dm", messages.map(message => message.id), viewerId),
+  ]);
+  const sendersById = new Map(senderIds.map((id, index) => [id, senders[index]]));
+  return messages.map(message =>
+    formatDmMessage(
+      message,
+      sendersById.get(message.senderId) ?? null,
+      likes.get(message.id) ?? emptyMessageLikeData,
+    ),
+  );
 }
 
 async function getDmAccessError(senderId: number, receiverId: number) {
@@ -1277,7 +1361,7 @@ router.get("/dm/events", requireAuth, (req, res) => {
   res.write(": connected\n\n");
 
   const heartbeat = setInterval(() => {
-    if (!res.writableEnded && !res.destroyed) res.write(": heartbeat\n\n");
+    if (!res.writableEnded && !res.destroyed) res.write("event: heartbeat\ndata: {}\n\n");
   }, 15000);
   res.on("close", () => {
     clearInterval(heartbeat);
@@ -1291,6 +1375,12 @@ router.get("/dm/:userId", requireAuth, async (req, res) => {
   try {
     const myId = req.user!.id;
     const otherId = parseInt(req.params["userId"] as string);
+    const hasAfterId = req.query.afterId !== undefined;
+    const afterId = Number(req.query.afterId);
+    if (hasAfterId && (typeof req.query.afterId !== "string" || !Number.isSafeInteger(afterId) || afterId < 0)) {
+      res.status(400).json({ error: "Invalid afterId" });
+      return;
+    }
     const accessError = await getDmAccessError(myId, otherId);
     if (accessError?.error === "message_request_required") {
       res.json([]);
@@ -1298,17 +1388,36 @@ router.get("/dm/:userId", requireAuth, async (req, res) => {
     }
     if (accessError) { res.status(accessError.status).json({ error: accessError.error }); return; }
 
-    const messages = await db.select().from(directMessagesTable)
-      .where(or(
-        and(eq(directMessagesTable.senderId, myId), eq(directMessagesTable.receiverId, otherId)),
-        and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)),
-      ))
-      .orderBy(desc(directMessagesTable.createdAt));
+    const conversation = or(
+      and(eq(directMessagesTable.senderId, myId), eq(directMessagesTable.receiverId, otherId)),
+      and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)),
+    );
+    let messages: (typeof directMessagesTable.$inferSelect)[];
+    if (hasAfterId) {
+      messages = await db.select().from(directMessagesTable)
+        .where(and(
+          conversation,
+          gt(directMessagesTable.id, afterId),
+        ))
+        .orderBy(asc(directMessagesTable.id))
+        .limit(100);
+      const receivedIds = messages
+        .filter(message => message.senderId === otherId)
+        .map(message => message.id);
+      if (receivedIds.length > 0) {
+        await db.update(directMessagesTable).set({ isRead: true })
+          .where(inArray(directMessagesTable.id, receivedIds));
+      }
+    } else {
+      messages = await db.select().from(directMessagesTable)
+        .where(conversation)
+        .orderBy(desc(directMessagesTable.createdAt));
+      await db.update(directMessagesTable).set({ isRead: true })
+        .where(and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)));
+      messages.reverse();
+    }
 
-    await db.update(directMessagesTable).set({ isRead: true })
-      .where(and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)));
-
-    const enriched = await Promise.all(messages.reverse().map(enrichMessage));
+    const enriched = await enrichMessages(messages, myId);
     res.json(enriched);
   } catch (err) {
     req.log.error(err);
@@ -1343,9 +1452,27 @@ router.post("/dm/:userId", requireAuth, async (req, res) => {
     if (moderation) { res.status(403).json({ error: "dm_banned", reason: moderation.reason }); return; }
 
     const [msg] = await db.insert(directMessagesTable).values({ senderId, receiverId, content }).returning();
-    const enriched = await enrichMessage(msg, req.user!.id);
-    publishDmMessage([senderId, receiverId], enriched);
-    res.status(201).json(enriched);
+    const message = {
+      id: msg.id,
+      senderId: msg.senderId,
+      receiverId: msg.receiverId,
+      content: msg.content,
+      mediaUrl: msg.mediaUrl,
+      mediaType: msg.mediaType,
+      voiceUrl: msg.voiceUrl,
+      voiceDuration: msg.voiceDuration,
+      isRead: msg.isRead,
+      sender: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.displayName,
+        avatarUrl: req.user!.avatarUrl,
+      },
+      createdAt: msg.createdAt.toISOString(),
+      ...emptyMessageLikeData,
+    };
+    publishDmMessage([receiverId], message);
+    res.status(201).json(message);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });

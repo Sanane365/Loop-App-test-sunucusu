@@ -774,6 +774,7 @@ export default function DirectMessages() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const isAtBottomRef = useRef(true);
   const lastDmMessageIdRef = useRef<number | null>(null);
+  const dmMessageCursorRef = useRef(0);
   const [animatedDmMessageId, setAnimatedDmMessageId] = useState<number | null>(null);
   const isAtGroupBottomRef = useRef(true);
   const lastGroupMessageIdRef = useRef<number | null>(null);
@@ -1334,8 +1335,9 @@ export default function DirectMessages() {
       return;
     }
     if (res.ok) {
-      const data = await res.json();
+      const data = await res.json() as DmMessage[];
       if (activeDmUserIdRef.current !== uid) return;
+      dmMessageCursorRef.current = data.reduce((latestId, message) => Math.max(latestId, message.id), 0);
       setDmBanWarning(null);
       setDmAccessMessage(null);
       setMessages(current => {
@@ -1346,6 +1348,28 @@ export default function DirectMessages() {
       const other = data.find((m: DmMessage) => m.senderId !== me?.id);
       if (other?.sender) setOtherUser(other.sender);
     }
+  };
+
+  const fetchNewMessages = async (uid: number) => {
+    const afterId = dmMessageCursorRef.current;
+    const res = await fetch(`/api/dm/${uid}?afterId=${afterId}`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
+    if (res.status === 403) {
+      await fetchMessages(uid);
+      return;
+    }
+    if (!res.ok) throw new Error(`Failed to refresh direct messages: ${res.status}`);
+    const data = await res.json() as DmMessage[];
+    if (activeDmUserIdRef.current !== uid || data.length === 0) return;
+    dmMessageCursorRef.current = data.reduce(
+      (latestId, message) => Math.max(latestId, message.id),
+      dmMessageCursorRef.current,
+    );
+    setMessages(current => {
+      const knownIds = new Set(current.map(message => message.id));
+      const newMessages = data.filter(message => !knownIds.has(message.id));
+      return newMessages.length ? [...current, ...newMessages] : current;
+    });
   };
 
   const fetchDmRequestStatus = async (uid: number) => {
@@ -1539,18 +1563,18 @@ export default function DirectMessages() {
   };
 
   useEffect(() => {
-    fetchConversations();
+    if (!userId && !groupId) fetchConversations();
     fetchLoopPhotos();
     fetchGroups();
     if (me?.id) fetchMyThoughtLikers();
     const interval = setInterval(() => {
-      fetchConversations();
+      if (!userId && !groupId) fetchConversations();
       fetchLoopPhotos();
       fetchGroups();
       if (me?.id) fetchMyThoughtLikers();
     }, 10000);
     return () => clearInterval(interval);
-  }, [me?.id]);
+  }, [me?.id, userId, groupId]);
 
   // Konuşmalar gelince thought likerlarını da çek
   useEffect(() => {
@@ -1568,7 +1592,7 @@ export default function DirectMessages() {
       setOtherUser(null);
       setDmNames({ mine: "", theirs: "" });
       let requestInFlight = false;
-      let lastRefreshAt = 0;
+      let lastSseHeartbeatAt = Date.now();
       const refreshMessages = () => {
         if (requestInFlight) return;
         requestInFlight = true;
@@ -1576,25 +1600,41 @@ export default function DirectMessages() {
           .catch(error => console.error("Failed to refresh direct messages", error))
           .finally(() => {
             requestInFlight = false;
-            lastRefreshAt = Date.now();
+          });
+      };
+      const refreshNewMessages = () => {
+        if (requestInFlight) return;
+        requestInFlight = true;
+        void fetchNewMessages(uid)
+          .catch(error => console.error("Failed to refresh new direct messages", error))
+          .finally(() => {
+            requestInFlight = false;
           });
       };
       const eventSource = new EventSource("/api/dm/events", { withCredentials: true });
-      eventSource.onopen = refreshMessages;
+      eventSource.onopen = () => {
+        lastSseHeartbeatAt = Date.now();
+        refreshMessages();
+      };
+      eventSource.addEventListener("heartbeat", () => {
+        lastSseHeartbeatAt = Date.now();
+      });
       eventSource.onmessage = event => {
         try {
           const payload = JSON.parse(event.data) as { type?: string; message?: DmMessage };
           const message = payload.message;
           if (activeDmUserIdRef.current !== uid || payload.type !== "message" || !message || (message.senderId !== uid && message.receiverId !== uid)) return;
+          dmMessageCursorRef.current = Math.max(dmMessageCursorRef.current, message.id);
           setMessages(current => current.some(item => item.id === message.id) ? current : [...current, message]);
         } catch (error) {
           console.error("Failed to process direct message event", error);
         }
       };
       eventSource.onerror = () => {
-        if (eventSource.readyState !== EventSource.OPEN) refreshMessages();
+        if (eventSource.readyState !== EventSource.OPEN) refreshNewMessages();
       };
       lastDmMessageIdRef.current = null;
+      dmMessageCursorRef.current = 0;
       isAtBottomRef.current = true;
       setAnimatedDmMessageId(null);
       setDmStreak(null);
@@ -1609,8 +1649,8 @@ export default function DirectMessages() {
       fetchDmNames(uid);
       void fetchDmStreak(uid);
       const interval = window.setInterval(() => {
-        if (eventSource.readyState !== EventSource.OPEN || Date.now() - lastRefreshAt >= 15000) {
-          refreshMessages();
+        if (eventSource.readyState !== EventSource.OPEN || Date.now() - lastSseHeartbeatAt >= 20000) {
+          refreshNewMessages();
         }
       }, 5000);
       const requestStatusInterval = setInterval(() => void fetchDmRequestStatus(uid), 5000);
@@ -2072,12 +2112,40 @@ export default function DirectMessages() {
   };
 
   const handleSend = async () => {
-    if (!content.trim() || !userId || dmBanWarning || dmAccessMessage) return;
+    if (!content.trim() || !userId || !me?.id || dmBanWarning || dmAccessMessage) return;
+    const uid = Number(userId);
+    const draft = content;
+    const optimisticId = -Date.now();
+    const optimisticMessage: DmMessage = {
+      id: optimisticId,
+      senderId: me.id,
+      receiverId: uid,
+      content: "",
+      mediaUrl: null,
+      mediaType: null,
+      voiceUrl: null,
+      voiceDuration: null,
+      isRead: false,
+      likeCount: 0,
+      isLiked: false,
+      likedEmoji: null,
+      reactionEmoji: "❤️",
+      sender: {
+        id: me.id,
+        username: me.username,
+        displayName: me.displayName,
+        avatarUrl: me.avatarUrl ?? null,
+      },
+      createdAt: new Date().toISOString(),
+    };
     setSending(true);
     const finalContent = dmReplyTo
       ? `__LOOP_REPLY__:${dmReplyTo.displayName}:${dmReplyTo.content.slice(0, 100)}\n${content}`
       : content;
     setDmReplyTo(null);
+    optimisticMessage.content = finalContent;
+    setMessages(current => [...current, optimisticMessage]);
+    setContent("");
     try {
       const res = await fetch(`/api/dm/${userId}`, {
         method: "POST",
@@ -2086,25 +2154,50 @@ export default function DirectMessages() {
       });
       if (res.ok) {
         if (res.status === 202) {
-          setContent("");
-          setDmRequestPending(true);
+          if (activeDmUserIdRef.current === uid) {
+            setMessages(current => current.filter(message => message.id !== optimisticId));
+            setDmRequestPending(true);
+          }
           toast({ title: "Mesaj isteğin gönderildi", description: "Kabul edildiğinde mesajın iletilecek." });
           return;
         }
-        setContent("");
-        setMsgSentToggle(v => !v);
-        fetchMessages(parseInt(userId));
-        void fetchDmStreak(parseInt(userId));
-        fetchConversations();
+        const savedMessage = await res.json() as DmMessage;
+        if (activeDmUserIdRef.current === uid) {
+          dmMessageCursorRef.current = Math.max(dmMessageCursorRef.current, savedMessage.id);
+          lastDmMessageIdRef.current = savedMessage.id;
+          setMessages(current => {
+            const withoutOptimistic = current.filter(message => message.id !== optimisticId);
+            return withoutOptimistic.some(message => message.id === savedMessage.id)
+              ? withoutOptimistic.map(message => message.id === savedMessage.id ? savedMessage : message)
+              : [...withoutOptimistic, savedMessage];
+          });
+          setMsgSentToggle(v => !v);
+          void fetchDmStreak(uid);
+          void fetchConversations();
+        }
       } else if (res.status === 403 || res.status === 409) {
         const data = await res.json().catch(() => null) as { error?: string; reason?: string; expiresAt?: string | null } | null;
+        if (activeDmUserIdRef.current === uid) {
+          setMessages(current => current.filter(message => message.id !== optimisticId));
+          setContent(current => current || draft);
+        }
         if (res.status === 409) toast({ title: data?.error || "Bekleyen mesaj isteğin var." });
         else if (data?.error === "dm_banned") setDmBanWarning(formatDmBanWarning(data.reason, data.expiresAt));
         else {
           setDmBanWarning(null);
           setDmAccessMessage(data?.error || "Bu kişiyle mesajlaşamazsın.");
         }
+      } else {
+        const data = await res.json().catch(() => null) as { error?: string } | null;
+        throw new Error(data?.error || "Mesaj gönderilemedi");
       }
+    } catch (error) {
+      console.error("Failed to send direct message", error);
+      if (activeDmUserIdRef.current === uid) {
+        setMessages(current => current.filter(message => message.id !== optimisticId));
+        setContent(current => current || draft);
+      }
+      toast({ title: "Mesaj gönderilemedi", description: error instanceof Error ? error.message : "Bağlantını kontrol edip tekrar dene.", variant: "destructive" });
     } finally {
       setSending(false);
     }
