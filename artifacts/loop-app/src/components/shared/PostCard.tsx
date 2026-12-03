@@ -825,14 +825,18 @@ function ShareBottomSheet({
   const shareToStory = async () => {
     try {
       const snippet = (postContent || "Gönderi").slice(0, 60) || "Gönderi";
-      const storyMediaUrl = mediaUrl || buildStorySharePreview({
+      const postMediaUrl = getPostMediaUrls(mediaUrl)[0];
+      const storyMediaUrl = postMediaUrl || buildStorySharePreview({
         kind: "post",
         id: postId,
         title: snippet,
         author: postUser || "Kullanıcı",
       });
-      const storyMediaType = mediaType === "video" ? "video" : "image";
-      const decoratedUrl = `${storyMediaUrl}${storyMediaUrl.includes("?") ? "&" : "?"}story-share=post:${postId}`;
+      const storyMediaType = mediaType === "video" || isVideoMediaUrl(storyMediaUrl) ? "video" : "image";
+      const shareMetadata = `story-share=post:${postId}`;
+      const decoratedUrl = storyMediaUrl.startsWith("data:")
+        ? `${storyMediaUrl}#story-share:post:${postId}`
+        : `${storyMediaUrl}${storyMediaUrl.includes("?") ? "&" : "?"}${shareMetadata}`;
 
       const r = await fetch("/api/stories", {
         method: "POST",

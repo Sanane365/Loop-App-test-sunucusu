@@ -77,6 +77,7 @@ export const loopMetadataMigration = Promise.all([
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS tags text NOT NULL DEFAULT ''`),
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS audio text NOT NULL DEFAULT 'Orijinal ses'`),
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS media_items text NOT NULL DEFAULT '[]'`),
+  db.execute(sql`ALTER TABLE loop_photo_replies ADD COLUMN IF NOT EXISTS reply_to_id integer`),
   db.execute(sql`ALTER TABLE loop_photo_views DROP CONSTRAINT IF EXISTS loop_photo_views_photo_id_viewer_id_unique`),
 ]);
 
@@ -309,7 +310,14 @@ router.get("/loop/photos/:id", requireAuth, async (req, res) => {
       createdAt: photo.createdAt.toISOString(),
       sender: sender ?? null,
       reactions: reactions.map(r => ({ emoji: r.emoji, user: userMap.get(r.userId) ?? null })),
-      replies: replies.map(r => ({ content: r.content, user: userMap.get(r.userId) ?? null, createdAt: r.createdAt.toISOString() })),
+      replies: replies.map(r => ({
+        id: r.id,
+        replyToId: r.replyToId,
+        content: r.content,
+        userId: r.userId,
+        user: userMap.get(r.userId) ?? null,
+        createdAt: r.createdAt.toISOString(),
+      })),
     });
   } catch (err) {
     console.error(err);
@@ -368,21 +376,49 @@ router.post("/loop/photos/:id/react", requireAuth, async (req, res) => {
 });
 
 // ── Yanıt yaz ─────────────────────────────────────────────────────────
-// POST /api/loop/photos/:id/reply   body: { content }
+// POST /api/loop/photos/:id/reply   body: { content, replyToId? }
 router.post("/loop/photos/:id/reply", requireAuth, async (req, res) => {
   try {
     const photoId = parseInt(req.params["id"]!);
     const userId  = req.user!.id;
     const { content } = req.body as { content: string };
+    const rawReplyToId = req.body?.replyToId;
+    const replyToId = rawReplyToId == null ? null : Number(rawReplyToId);
     if (!content?.trim()) return res.status(400).json({ error: "İçerik gerekli" });
+    if (replyToId !== null && (!Number.isInteger(replyToId) || replyToId <= 0)) {
+      return res.status(400).json({ error: "Geçersiz yanıt yorumu" });
+    }
     const [photo] = await db.select({ senderId: loopPhotosTable.senderId })
       .from(loopPhotosTable).where(eq(loopPhotosTable.id, photoId)).limit(1);
     if (!photo) return res.status(404).json({ error: "Loop bulunamadı" });
     if (!(await canMentionOrReplyToUser(userId, photo.senderId))) {
       return res.status(403).json({ error: "Bu kullanıcı yalnızca takipçilerinden yanıt kabul ediyor veya yanıtları kapattı." });
     }
-    await db.insert(loopPhotoRepliesTable).values({ photoId, userId, content: content.trim() });
-    res.json({ ok: true });
+    if (replyToId !== null) {
+      const [parentReply] = await db.select({
+        id: loopPhotoRepliesTable.id,
+        replyToId: loopPhotoRepliesTable.replyToId,
+      }).from(loopPhotoRepliesTable).where(and(
+        eq(loopPhotoRepliesTable.id, replyToId),
+        eq(loopPhotoRepliesTable.photoId, photoId),
+      )).limit(1);
+      if (!parentReply || parentReply.replyToId !== null) {
+        return res.status(400).json({ error: "Yanıtlanacak yorum bulunamadı" });
+      }
+    }
+    const [reply] = await db.insert(loopPhotoRepliesTable)
+      .values({ photoId, userId, content: content.trim(), replyToId })
+      .returning();
+    const [replyUser] = await db.select({
+      id: usersTable.id,
+      username: usersTable.username,
+      displayName: usersTable.displayName,
+      avatarUrl: usersTable.avatarUrl,
+    }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+    res.json({
+      ok: true,
+      reply: { ...reply, createdAt: reply.createdAt.toISOString(), user: replyUser ?? null },
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Sunucu hatası" });

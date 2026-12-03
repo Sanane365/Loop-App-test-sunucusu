@@ -11,6 +11,16 @@ import { getUserWithStats } from "../lib/helpers";
 import { getBlockStatus, getInteractionRestrictionStatus, getUserPrivacySettings } from "../lib/userControls";
 
 const router = Router();
+const dmEventListeners = new Map<number, Set<(frame: string) => void>>();
+
+function publishDmMessage(userIds: number[], message: unknown) {
+  const frame = `data: ${JSON.stringify({ type: "message", message })}\n\n`;
+  for (const userId of new Set(userIds)) {
+    for (const listener of dmEventListeners.get(userId) ?? []) {
+      listener(frame);
+    }
+  }
+}
 const dmRequestsReady = db.execute(sql`
   CREATE TABLE IF NOT EXISTS dm_message_requests (
     id serial PRIMARY KEY,
@@ -516,7 +526,9 @@ router.patch("/dm/:userId/names", requireAuth, async (req, res) => {
       receiverId: contactId,
       content: `__LOOP_DM_NAMES__:${JSON.stringify({ mine, theirs })}`,
     }).returning();
-    res.json({ mine, theirs, message: await enrichMessage(systemMessage, req.user!.id) });
+    const enriched = await enrichMessage(systemMessage, req.user!.id);
+    publishDmMessage([req.user!.id, contactId], enriched);
+    res.json({ mine, theirs, message: enriched });
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });
@@ -1225,7 +1237,9 @@ router.post("/dm/requests/:requestId/respond", requireAuth, async (req, res) => 
           AND type = 'message_request'
           AND data->>'requestId' = ${String(requestId)}
       `);
-      res.json({ ok: true, accepted: true, senderId: request.senderId, message: await enrichMessage(message, req.user!.id) });
+      const enriched = await enrichMessage(message, req.user!.id);
+      publishDmMessage([request.senderId, request.receiverId], enriched);
+      res.json({ ok: true, accepted: true, senderId: request.senderId, message: enriched });
       return;
     }
     await db.execute(sql`
@@ -1243,6 +1257,34 @@ router.post("/dm/requests/:requestId/respond", requireAuth, async (req, res) => 
 });
 
 // ── Direct message wildcard routes — MUST come after all named /dm/* routes ──
+
+router.get("/dm/events", requireAuth, (req, res) => {
+  const userId = req.user!.id;
+  const listeners = dmEventListeners.get(userId) ?? new Set<(frame: string) => void>();
+  const listener = (frame: string) => {
+    if (!res.writableEnded && !res.destroyed) res.write(frame);
+  };
+  listeners.add(listener);
+  dmEventListeners.set(userId, listeners);
+
+  res.status(200).set({
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.flushHeaders();
+  res.write(": connected\n\n");
+
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(": heartbeat\n\n");
+  }, 15000);
+  res.on("close", () => {
+    clearInterval(heartbeat);
+    listeners.delete(listener);
+    if (listeners.size === 0) dmEventListeners.delete(userId);
+  });
+});
 
 // GET /dm/:userId
 router.get("/dm/:userId", requireAuth, async (req, res) => {
@@ -1301,7 +1343,9 @@ router.post("/dm/:userId", requireAuth, async (req, res) => {
     if (moderation) { res.status(403).json({ error: "dm_banned", reason: moderation.reason }); return; }
 
     const [msg] = await db.insert(directMessagesTable).values({ senderId, receiverId, content }).returning();
-    res.status(201).json(await enrichMessage(msg, req.user!.id));
+    const enriched = await enrichMessage(msg, req.user!.id);
+    publishDmMessage([senderId, receiverId], enriched);
+    res.status(201).json(enriched);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });
@@ -1333,7 +1377,9 @@ router.post("/dm/:userId/stickers", requireAuth, async (req, res) => {
       mediaUrl: sticker.mediaUrl,
       mediaType: "sticker",
     }).returning();
-    res.status(201).json(await enrichMessage(message, senderId));
+    const enriched = await enrichMessage(message, senderId);
+    publishDmMessage([senderId, receiverId], enriched);
+    res.status(201).json(enriched);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Sticker gönderilemedi" });
@@ -1353,7 +1399,9 @@ router.post("/dm/:userId/media", requireAuth, upload.single("file"), async (req,
     const mediaType = req.file.mimetype.startsWith("video") ? "video" : "image";
 
     const [msg] = await db.insert(directMessagesTable).values({ senderId, receiverId, mediaUrl, mediaType }).returning();
-    res.status(201).json(await enrichMessage(msg, req.user!.id));
+    const enriched = await enrichMessage(msg, req.user!.id);
+    publishDmMessage([senderId, receiverId], enriched);
+    res.status(201).json(enriched);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });
@@ -1391,7 +1439,9 @@ router.post("/dm/:userId/voice", requireAuth, upload.single("file"), async (req,
     const voiceDuration = req.body.duration ? parseInt(req.body.duration) : null;
 
     const [msg] = await db.insert(directMessagesTable).values({ senderId, receiverId, voiceUrl, voiceDuration }).returning();
-    res.status(201).json(await enrichMessage(msg, req.user!.id));
+    const enriched = await enrichMessage(msg, req.user!.id);
+    publishDmMessage([senderId, receiverId], enriched);
+    res.status(201).json(enriched);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });

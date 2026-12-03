@@ -10,18 +10,59 @@ import {
   getGetSuggestedUsersQueryKey,
 } from "@workspace/api-client-react";
 import { AppLayout } from "@/components/layout/AppLayout";
-import { Search, Flame, Heart, TrendingUp, MessageCircle, UserPlus, UserCheck, X, BookOpen, CalendarRange, ArrowLeft, Volume2, VolumeX, Send, Bookmark, Hash } from "lucide-react";
+import { Search, Flame, Heart, TrendingUp, MessageCircle, UserPlus, UserCheck, X, BookOpen, Gamepad2, ArrowLeft, Volume2, VolumeX, Send, Bookmark, Hash, Trophy, Medal, ArrowRight, RefreshCw } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { PostCard } from "@/components/shared/PostCard";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
+import GamePanel from "@/components/games/GamePanel";
 import { Link, useLocation } from "wouter";
 import { useLanguage } from "@/hooks/use-language";
+import { useAuth } from "@/lib/auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { revealVideoAfterFrame } from "@/lib/video-visibility";
 import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
 
-type CategoryId = "kesfet" | "gundem" | "begeni" | "yukselenler" | "kitaplar" | "haftalik";
+type CategoryId = "kesfet" | "gundem" | "begeni" | "yukselenler" | "kitaplar" | "oyunlar";
+
+interface GameLeaderboardRecord {
+  userId: number;
+  displayName: string;
+  username: string;
+  avatarUrl: string | null;
+  wins: number;
+  bestStreak: number;
+  highScore?: number;
+}
+
+interface GameLeaderboardGroup {
+  gameSlug: string;
+  records: GameLeaderboardRecord[];
+}
+
+const GAME_SCORE_TITLES: Record<string, string> = {
+  wordle: "Wordle",
+  xox: "XOX",
+  target: "Hedef",
+  puzzle: "Bulmaca",
+  memory: "Eşleştir",
+  emoji: "Emoji Rush",
+  math: "Hızlı Hesap",
+  tap: "Speed Tap",
+  catch: "Hazine Av",
+  blitz: "Tile Blitz",
+  letter: "Letter Dash",
+  flappy: "Flappy Kuş",
+  snake: "Yılan",
+  colors: "Renk Hafızası",
+  "2048": "2048",
+  mines: "Mayın Tarlası",
+  rps: "Taş Kağıt Makas",
+  maze: "Labirent",
+  space: "Uzay Kaçışı",
+  neon: "Neon Tap",
+  nova: "Nova Rush",
+};
 
 const normalizeLoopMediaUrl = (value: unknown) => {
   const mediaUrl = String(value || "");
@@ -32,6 +73,24 @@ const normalizeLoopMediaUrl = (value: unknown) => {
 };
 
 const EXPLORE_LOOP_SOUND_KEY = "loop-explore-sound-enabled";
+
+function shouldUseStaticLoopCovers() {
+  if (typeof navigator === "undefined") return false;
+  const browserNavigator = navigator as Navigator & {
+    deviceMemory?: number;
+    connection?: { saveData?: boolean; effectiveType?: string };
+  };
+  const lowMemory = typeof browserNavigator.deviceMemory === "number" &&
+    browserNavigator.deviceMemory <= 4;
+  const lowCpuCount = navigator.hardwareConcurrency > 0 &&
+    navigator.hardwareConcurrency <= 4;
+  const constrainedNetwork = browserNavigator.connection?.saveData === true ||
+    browserNavigator.connection?.effectiveType === "slow-2g" ||
+    browserNavigator.connection?.effectiveType === "2g";
+  const prefersReducedMotion = typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return lowMemory || lowCpuCount || constrainedNetwork || prefersReducedMotion;
+}
 
 const isLoopItem = (item: { sourceId?: number | null }) =>
   typeof item.sourceId === "number" && item.sourceId > 0;
@@ -73,11 +132,11 @@ const categories: { id: CategoryId; label: string; icon: React.ReactNode; title:
     desc: "Yayınlanan kitap önerileri ve içerik akışı burada toplanıyor.",
   },
   {
-    id: "haftalik",
-    label: "Haftalık Sıralama",
-    icon: <CalendarRange className="w-4 h-4" />,
-    title: "Haftalık Sıralama",
-    desc: "Hafta içindeki en güçlü performans gösteren içerikler öne çıkıyor.",
+    id: "oyunlar",
+    label: "Oyunlar",
+    icon: <Gamepad2 className="w-4 h-4" />,
+    title: "Oyun Arenası",
+    desc: "Mini oyunları oyna ve oyuncuların oyun rekorlarını keşfet.",
   },
 ];
 
@@ -113,7 +172,7 @@ const getExplorePostText = (content: string, postType?: string) => {
   return content;
 };
 
-function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
+function ExploreLoopCard({ loop, onOpen, staticCover }: { loop: any; onOpen: () => void; staticCover: boolean }) {
   const cardRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const previousVideoTimeRef = useRef(0);
@@ -156,6 +215,11 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    if (staticCover) {
+      video.pause();
+      video.muted = true;
+      return;
+    }
     video.muted = muted;
     if (isVisible) {
       void video.play().catch(() => {
@@ -167,9 +231,13 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
       });
     }
     else video.pause();
-  }, [isVisible, muted]);
+  }, [isVisible, muted, staticCover]);
 
   useEffect(() => {
+    if (staticCover) {
+      setVideoProgress(0);
+      return;
+    }
     const updateProgress = () => {
       const video = videoRef.current;
       if (video && Number.isFinite(video.duration) && video.duration > 0) {
@@ -182,7 +250,7 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
     };
     const timer = window.setInterval(updateProgress, 50);
     return () => window.clearInterval(timer);
-  }, [isVisible]);
+  }, [isVisible, staticCover]);
 
   useEffect(() => {
     try {
@@ -221,7 +289,7 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
       ref={cardRef}
       onPointerDown={() => {
         const video = videoRef.current;
-        if (!video || muted) return;
+        if (staticCover || !video || muted) return;
         video.muted = false;
         void video.play().catch(() => {});
       }}
@@ -233,12 +301,19 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
             ref={videoRef}
             src={loop.mediaUrl}
             className="loop-autoplay-video h-full w-full object-cover"
-            muted={muted}
+            muted={staticCover || muted}
             loop
             playsInline
-            preload={isVisible ? "auto" : "none"}
-            onLoadStart={(event) => { delete event.currentTarget.dataset.playing; }}
+            autoPlay={!staticCover}
+            preload={isVisible ? (staticCover ? "metadata" : "auto") : "none"}
+            data-playing={staticCover ? "true" : undefined}
+            onLoadStart={(event) => {
+              if (!staticCover) delete event.currentTarget.dataset.playing;
+            }}
             onPlaying={(event) => revealVideoAfterFrame(event.currentTarget)}
+            onLoadedData={(event) => {
+              if (staticCover) revealVideoAfterFrame(event.currentTarget);
+            }}
             onLoadedMetadata={(event) => {
               setVideoProgress(0);
               event.currentTarget.currentTime = 0;
@@ -285,7 +360,7 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
               <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[12px] font-semibold text-white backdrop-blur-sm">#keşfet</span>
             </div>
             {loop.audio && String(loop.audio).toLowerCase() !== "orijinal ses" && <p className="border-t border-white/10 pt-2 text-[13px] font-medium text-white/80">{loop.audio}</p>}
-            <div className="mt-3 flex items-end justify-between gap-3">
+            {!staticCover && <div className="mt-3 flex items-end justify-between gap-3">
               <button
                 type="button"
                 aria-label="Videoda konum seç"
@@ -306,7 +381,7 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
               <button type="button" onClick={(event) => { event.stopPropagation(); setMuted(value => { const next = !value; try { localStorage.setItem(EXPLORE_LOOP_SOUND_KEY, String(!next)); } catch {} return next; }); }} aria-label={muted ? "Loop sesini aç" : "Loop sesini kapat"} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-md">
                 {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
-            </div>
+            </div>}
           </div>
         </div>
     </article>
@@ -315,14 +390,25 @@ function ExploreLoopCard({ loop, onOpen }: { loop: any; onOpen: () => void }) {
 
 export default function Explore() {
   const { t } = useLanguage();
-  const localizedCategories = categories.map(category => ({ ...category, label: ({ kesfet: t("exploreTopics"), gundem: t("trendingPosts"), begeni: t("mostLiked"), yukselenler: t("rising"), kitaplar: t("books"), haftalik: t("weekly") }[category.id]) }));
+  const { user } = useAuth();
+  const localizedCategories = categories.map(category => ({ ...category, label: ({ kesfet: t("exploreTopics"), gundem: t("trendingPosts"), begeni: t("mostLiked"), yukselenler: t("rising"), kitaplar: t("books"), oyunlar: t("games") }[category.id]) }));
+  const [staticLoopCovers] = useState(shouldUseStaticLoopCovers);
   const [searchQuery, setSearchQuery] = useState("");
   const [gundemSearchQuery, setGundemSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState<CategoryId>("kesfet");
   const [selectedPostId, setSelectedPostId] = useState<number | null>(null);
   const [suggestedDismissed, setSuggestedDismissed] = useState(false);
+  const [gamePanelOpen, setGamePanelOpen] = useState(false);
+  const [gameLeaderboard, setGameLeaderboard] = useState<GameLeaderboardGroup[]>([]);
+  const [gameLeaderboardLoading, setGameLeaderboardLoading] = useState(false);
+  const [gameLeaderboardError, setGameLeaderboardError] = useState("");
+  const [gameLeaderboardRetry, setGameLeaderboardRetry] = useState(0);
+  const [selectedLeaderboardGame, setSelectedLeaderboardGame] = useState("wordle");
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
+  const selectedLeaderboardRecords = gameLeaderboard.find(
+    group => group.gameSlug === selectedLeaderboardGame
+  )?.records ?? [];
 
   const { data: users, isLoading: loadingUsers } = useListUsers(
     { q: searchQuery },
@@ -511,7 +597,43 @@ export default function Explore() {
   const isLikedGridMode = activeCategory === "begeni";
   const isRisingGridMode = activeCategory === "yukselenler";
   const isBooksMode = activeCategory === "kitaplar";
-  const isWeeklyMode = activeCategory === "haftalik";
+  const isGamesMode = activeCategory === "oyunlar";
+
+  useEffect(() => {
+    if (!isGamesMode) return;
+    const controller = new AbortController();
+    setGameLeaderboardLoading(true);
+    setGameLeaderboardError("");
+
+    fetch("/api/games/leaderboard", {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async response => {
+        const data: unknown = await response.json();
+        if (!response.ok) {
+          const message = data && typeof data === "object" && "error" in data
+            ? String(data.error)
+            : "Oyun rekorları yüklenemedi";
+          throw new Error(message);
+        }
+        if (!data || typeof data !== "object" || !("rankings" in data) || !Array.isArray(data.rankings)) {
+          throw new Error("Oyun rekoru yanıtı geçersiz");
+        }
+        setGameLeaderboard(data.rankings as GameLeaderboardGroup[]);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setGameLeaderboardError(error instanceof Error ? error.message : "Oyun rekorları yüklenemedi");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setGameLeaderboardLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [gameLeaderboardRetry, isGamesMode]);
   const compactNumber = (value: number) => {
     if (value >= 1000000) return `${(value / 1000000).toFixed(1).replace(".0", "")}M`;
     if (value >= 1000) return `${(value / 1000).toFixed(1).replace(".0", "")}K`;
@@ -617,17 +739,6 @@ export default function Explore() {
     }, 50);
     return () => window.clearTimeout(timer);
   }, [selectedPostId]);
-
-  const weeklyRanking = useMemo(() => {
-    const combined = [...rankedTrending, ...loopDiscoverItems];
-    return [...combined]
-      .sort((a, b) => {
-        const aScore = Number(a.likeCount ?? 0) + Number(a.commentCount ?? 0) * 2 + Number(a.createdAt ? 1 : 0);
-        const bScore = Number(b.likeCount ?? 0) + Number(b.commentCount ?? 0) * 2 + Number(b.createdAt ? 1 : 0);
-        return bScore - aScore;
-      })
-      .slice(0, 8);
-  }, [rankedTrending, loopDiscoverItems]);
 
   const booksForExplore = useMemo(() => {
     return [...bookCatalog]
@@ -836,7 +947,7 @@ export default function Explore() {
                       return (
                         <div key={item.id} id={`explore-item-${item.id}`}>
                           {isVideo && isLoop ? (
-                            <ExploreLoopCard loop={item} onOpen={() => setLocation(`/loops?loop=${item.sourceId}`)} />
+                            <ExploreLoopCard loop={item} staticCover={staticLoopCovers} onOpen={() => setLocation(`/loops?loop=${item.sourceId}`)} />
                           ) : (
                             <PostCard post={item} />
                           )}
@@ -849,6 +960,7 @@ export default function Explore() {
                     {activeGridItems.map((post) => {
                       const imageUrl = post.backgroundUrl || post.mediaUrl || "";
                       const isVideoItem = !post.backgroundUrl && (Boolean(post.mediaType && /video/i.test(post.mediaType)) || /\.(mp4|webm|mov|m4v|avi)(\?|$)/i.test(String(post.mediaUrl ?? "")));
+                      const staticLoopCover = staticLoopCovers && isLoopItem(post);
                       const usesContentCard = ["micro", "column", "poll"].includes(post.postType);
                       const showMedia = Boolean(imageUrl) && (Boolean(post.backgroundUrl) || !usesContentCard);
                       const hasMedia = Boolean(imageUrl && !isVideoItem === false);
@@ -878,7 +990,7 @@ export default function Explore() {
                             {isVideoItem && showMedia ? (
                               <video
                                 src={imageUrl}
-                                autoPlay
+                                autoPlay={!staticLoopCover}
                                 muted
                                 loop
                                 playsInline
@@ -1146,84 +1258,133 @@ export default function Explore() {
                   </section>
                 </div>
               </div>
-            ) : isWeeklyMode ? (
-              <div className="px-4 pb-8 pt-3">
-                <div className="rounded-[2rem] border border-white/10 bg-[linear-gradient(180deg,#14131d_0%,#111827_32%,#0b1220_100%)] p-4 shadow-[0_24px_70px_rgba(15,23,42,0.38)]">
-                  <div className="mb-4 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[10px] font-black uppercase tracking-[0.25em] text-violet-300">Haftalık sıralama</p>
-                      <h2 className="mt-1 text-xl font-black text-white tracking-[-0.04em]">Bu hafta öne çıkan içerikler</h2>
+            ) : isGamesMode ? (
+              <div className="space-y-4 px-4 pb-8 pt-3">
+                <section className="relative overflow-hidden rounded-[2rem] border border-violet-300/15 bg-[linear-gradient(140deg,#21133d_0%,#15152b_48%,#0b1828_100%)] p-5 shadow-[0_24px_70px_rgba(15,23,42,0.38)]">
+                  <div className="pointer-events-none absolute -right-10 -top-14 h-48 w-48 rounded-full bg-violet-500/20 blur-3xl" />
+                  <div className="relative">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[10px] font-black uppercase tracking-[0.25em] text-violet-300">LOOP OYUNLARI</p>
+                        <h2 className="mt-1 text-2xl font-black tracking-[-0.04em] text-white">Oyun Arenası</h2>
+                        <p className="mt-2 max-w-md text-sm leading-relaxed text-white/55">Mini oyunlara gir, kendi rekorunu kır ve oyuncuların en iyi sonuçlarına göz at.</p>
+                      </div>
+                      <div className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-violet-200 sm:flex">
+                        <Gamepad2 className="h-7 w-7" />
+                      </div>
                     </div>
-                    <div className="rounded-full border border-violet-400/20 bg-violet-500/10 px-2.5 py-1 text-[10px] font-bold text-violet-200">
-                      7G
+
+                    <button
+                      type="button"
+                      onClick={() => setGamePanelOpen(true)}
+                      className="mt-5 flex w-full items-center justify-between rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 px-4 py-3 text-left text-sm font-black text-white shadow-lg shadow-violet-950/30 transition hover:brightness-110"
+                    >
+                      <span className="flex items-center gap-2"><Gamepad2 className="h-4 w-4" /> Oyun panelini aç</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+
+                    <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {[
+                        { icon: "🟩", name: "Wordle", description: "Günlük kelime" },
+                        { icon: "⭕", name: "XOX", description: "Rakibinle oyna" },
+                        { icon: "🐤", name: "Flappy Kuş", description: "Engelleri aş" },
+                        { icon: "🎯", name: "Hedef", description: "Tahmin et" },
+                      ].map(game => (
+                        <button
+                          key={game.name}
+                          type="button"
+                          onClick={() => setGamePanelOpen(true)}
+                          className="flex min-w-0 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.045] p-2.5 text-left transition hover:border-violet-300/30 hover:bg-white/[0.08]"
+                        >
+                          <span className="text-lg">{game.icon}</span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs font-bold text-white">{game.name}</span>
+                            <span className="block truncate text-[10px] text-white/40">{game.description}</span>
+                          </span>
+                        </button>
+                      ))}
                     </div>
                   </div>
+                </section>
 
-                  {weeklyRanking.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-white/10 bg-white/5 p-10 text-center text-slate-400">
-                      Bu hafta henüz sıralama yok.
+                <section className="rounded-[2rem] border border-white/10 bg-[linear-gradient(180deg,#14131d_0%,#101827_100%)] p-4 shadow-[0_20px_60px_rgba(15,23,42,0.3)]">
+                  <div className="mb-4 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-[0.22em] text-amber-300">TÜM ZAMANLAR</p>
+                      <h3 className="mt-1 text-xl font-black tracking-[-0.04em] text-white">Oyun Rekorları</h3>
+                    </div>
+                    <Trophy className="h-6 w-6 text-amber-300" />
+                  </div>
+
+                  <label className="mb-4 block">
+                    <span className="mb-2 block text-[10px] font-black uppercase tracking-[0.18em] text-white/45">Oyun seç</span>
+                    <select
+                      value={selectedLeaderboardGame}
+                      onChange={event => setSelectedLeaderboardGame(event.target.value)}
+                      aria-label="Oyun rekorları için oyun seç"
+                      className="w-full rounded-xl border border-white/10 bg-[#191827] px-3 py-3 text-sm font-bold text-white outline-none transition focus:border-violet-300/50"
+                    >
+                      {Object.entries(GAME_SCORE_TITLES).map(([gameSlug, title]) => (
+                        <option key={gameSlug} value={gameSlug}>{title}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {gameLeaderboardLoading ? (
+                    <div className="space-y-3" aria-label="Oyun rekorları yükleniyor">
+                      {[0, 1, 2].map(item => (
+                        <div key={item} className="h-[4.25rem] animate-pulse rounded-2xl bg-white/5" />
+                      ))}
+                    </div>
+                  ) : gameLeaderboardError ? (
+                    <div className="rounded-2xl border border-rose-300/15 bg-rose-400/5 p-5 text-center">
+                      <p className="text-sm text-rose-100" role="alert">{gameLeaderboardError}</p>
+                      <button
+                        type="button"
+                        onClick={() => setGameLeaderboardRetry(value => value + 1)}
+                        className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/10 px-3 py-1.5 text-xs font-bold text-white/80 hover:bg-white/10"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" /> Yeniden dene
+                      </button>
+                    </div>
+                  ) : selectedLeaderboardRecords.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.03] p-8 text-center">
+                      <Medal className="mx-auto h-8 w-8 text-violet-200/50" />
+                      <p className="mt-2 text-sm font-semibold text-white/75">{GAME_SCORE_TITLES[selectedLeaderboardGame]} için henüz rekor yok</p>
+                      <p className="mt-1 text-xs text-white/40">Bu oyunu tamamlayıp ilk rekoru oluştur.</p>
                     </div>
                   ) : (
-                    <div className="space-y-3">
-                      {weeklyRanking.map((item, index) => {
-                        const isVideo = Boolean(item.mediaType && /video/i.test(item.mediaType)) || /\.(mp4|webm|mov|m4v|avi)(\?|$)/i.test(String(item.mediaUrl ?? ""));
-                        const topColors = ["from-violet-500 to-purple-500", "from-cyan-500 to-sky-500", "from-amber-400 to-orange-500", "from-rose-500 to-pink-500"];
-
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleExploreCardClick(item)}
-                            className="group flex w-full items-center gap-3 overflow-hidden rounded-[1.35rem] border border-white/10 bg-white/5 p-2.5 text-left transition-all hover:border-violet-400/40 hover:bg-white/8"
-                          >
-                            <div className={`flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${topColors[index % topColors.length]} text-lg font-black text-white shadow-lg`}>
-                              #{index + 1}
-                            </div>
-
-                            <div className="relative h-14 w-16 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-slate-800">
-                              {item.mediaUrl ? (
-                                isVideo ? (
-                                  <video
-                                    src={item.mediaUrl}
-                                    muted
-                                    loop
-                                    autoPlay
-                                    playsInline
-                                    className="loop-autoplay-video h-full w-full object-cover"
-                                    onLoadStart={(event) => { delete event.currentTarget.dataset.playing; }}
-                                    onPlaying={(event) => revealVideoAfterFrame(event.currentTarget)}
-                                  />
-                                ) : (
-                                  <img src={item.mediaUrl} alt={item.content || "İçerik"} className="h-full w-full object-cover" />
-                                )
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-violet-500/20 to-slate-500/20 text-xs text-violet-200">
-                                  <BookOpen className="h-4 w-4" />
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="mb-1 flex items-center gap-2">
-                                <span className="rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-[0.12em] text-violet-200">
-                                  {isVideo ? "Loop" : "Gönderi"}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  {item.user?.displayName || "Kullanıcı"}
-                                </span>
-                              </div>
-                              <p className="truncate text-sm font-semibold text-white">{item.content || "Yeni içerik"}</p>
-                              <div className="mt-1 flex items-center gap-3 text-[10px] text-slate-400">
-                                <span className="flex items-center gap-1"><Heart className="h-3 w-3" />{compactNumber(Number(item.likeCount ?? 0))}</span>
-                                <span className="flex items-center gap-1"><MessageCircle className="h-3 w-3" />{compactNumber(Number(item.commentCount ?? 0))}</span>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
+                    <div className="space-y-2">
+                      {selectedLeaderboardRecords.map((record, index) => (
+                        <div key={`${selectedLeaderboardGame}-${record.userId}`} className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.035] p-3">
+                          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-black ${index === 0 ? "bg-amber-400/15 text-amber-300" : "bg-white/5 text-white/45"}`}>
+                            {index === 0 ? <Trophy className="h-4 w-4" /> : `#${index + 1}`}
+                          </span>
+                          <Avatar className="h-10 w-10 shrink-0 border border-white/10">
+                            <AvatarImage src={record.avatarUrl || ""} />
+                            <AvatarFallback className="bg-violet-500/20 text-xs font-bold text-violet-100">{record.displayName?.charAt(0) || "?"}</AvatarFallback>
+                          </Avatar>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-bold text-white">{record.displayName || record.username}</p>
+                            <p className="truncate text-[10px] text-white/40">@{record.username}</p>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            {selectedLeaderboardGame === "wordle" ? (
+                              <>
+                                <p className="text-sm font-black text-amber-200">Seri {record.bestStreak}</p>
+                                <p className="text-[10px] text-white/40">{record.wins} galibiyet</p>
+                              </>
+                            ) : record.highScore !== undefined ? (
+                              <p className="text-sm font-black text-amber-200">{record.highScore} puan</p>
+                            ) : (
+                              <p className="text-sm font-black text-amber-200">{record.wins} galibiyet</p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
-                </div>
+                </section>
               </div>
             ) : (
               <div className="mx-4 mt-2 rounded-3xl bg-[#12121a] dark:bg-[#12121a] overflow-hidden" style={{ background: "linear-gradient(145deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)" }}>
@@ -1292,13 +1453,25 @@ export default function Explore() {
             )}
           </>
         )}
-        {!isBooksMode && trendingHasMore && (
+        {!isBooksMode && !isGamesMode && trendingHasMore && (
           <div ref={trendingSentinelRef} className="flex min-h-16 items-center justify-center px-4 py-4 text-xs text-muted-foreground" aria-live="polite">
             {loadingMoreTrending && "Daha fazla içerik yükleniyor…"}
             {trendingLoadError && <span role="alert">{trendingLoadError} <button type="button" onClick={() => void loadMoreTrending()} className="font-bold underline">Yeniden dene</button></span>}
           </div>
         )}
       </div>
+      {user && (
+        <GamePanel
+          isOpen={gamePanelOpen}
+          onHighScoreSaved={() => setGameLeaderboardRetry(value => value + 1)}
+          onClose={() => {
+            setGamePanelOpen(false);
+            setGameLeaderboardRetry(value => value + 1);
+          }}
+          me={{ id: user.id, displayName: user.displayName || user.username, avatarUrl: user.avatarUrl ?? null }}
+          other={null}
+        />
+      )}
     </AppLayout>
   );
 }

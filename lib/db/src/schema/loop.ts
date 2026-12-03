@@ -37,6 +37,7 @@ export const loopPhotoRepliesTable = pgTable("loop_photo_replies", {
   photoId: integer("photo_id").notNull().references(() => loopPhotosTable.id, { onDelete: "cascade" }),
   userId: integer("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
   content: text("content").notNull(),
+  replyToId: integer("reply_to_id"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

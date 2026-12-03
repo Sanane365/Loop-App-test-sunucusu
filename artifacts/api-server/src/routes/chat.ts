@@ -297,18 +297,36 @@ async function answerGeneralQuestion(content: string, roomId: number | null = nu
     return;
   }
 
+  const ollamaApiKey = process.env.OLLAMA_API_KEY?.trim();
+  const configuredOllamaBaseUrl = process.env.OLLAMA_BASE_URL?.trim();
+  if (process.env.NODE_ENV === "production" && !ollamaApiKey && !configuredOllamaBaseUrl) {
+    console.error("Bobi AI sağlayıcısı yapılandırılmamış.");
+    if (addressedToBobi) {
+      await bobiMessage("Bobi: Yapay zekâ bağlantım henüz kurulmadı. Lütfen daha sonra tekrar dene.", roomId);
+    }
+    return;
+  }
+
+  const ollamaBaseUrl = (configuredOllamaBaseUrl || (ollamaApiKey ? "https://ollama.com" : "http://127.0.0.1:11434"))
+    .replace(/\/+$/, "");
+  const ollamaModel = process.env.OLLAMA_MODEL?.trim() || (ollamaApiKey ? "gemma4:31b" : "qwen3:4b");
+
   try {
-    const response = await fetch(`${process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434"}/api/chat`, {
+    const requestHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (ollamaApiKey) requestHeaders.Authorization = `Bearer ${ollamaApiKey}`;
+
+    const response = await fetch(`${ollamaBaseUrl}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(30000),
+      headers: requestHeaders,
+      signal: AbortSignal.timeout(60000),
       body: JSON.stringify({
-        model: process.env.OLLAMA_MODEL ?? "qwen2.5:3b",
+        model: ollamaModel,
         stream: false,
-        format: "json",
-        options: { temperature: 0.1, top_p: 0.25, repeat_penalty: 1.15, num_predict: 120 },
+        ...(!ollamaApiKey ? { format: "json" } : {}),
+        ...(!ollamaApiKey && ollamaModel.startsWith("qwen3") ? { think: false } : {}),
+        options: { temperature: 0.25, top_p: 0.8, repeat_penalty: 1.1, num_predict: 240 },
         messages: [
-          { role: "system", content: "Sen Bobi'sin. Loop genel sohbetinde kullanıcıların kısa sorularını Türkçe yanıtlayan yerel bir yardımcı botsun. Yalnızca mevcut soruya cevap ver; önceki soruları, kullanıcıları veya olmayan bilgileri uydurma. Loop uygulaması, sohbet, profil, ayarlar ve genel bilgi hakkında yardımcı olabilirsin. Güncel veritabanı, kullanıcı hesabı, hava durumu, haber, internet, dosya veya bilgisayar erişimin yoksa bunu açıkça söyle. Emin değilsen cevap verme. Yanıtın en fazla 2 kısa cümle ve 300 karakter olsun. Hakaret etme, kesin olmayan bilgiyi gerçek gibi yazma, moderasyon veya yönetici yetkin varmış gibi davranma. Sadece geçerli JSON döndür: {\"shouldAnswer\":true,\"answer\":\"kısa Türkçe cevap\"} veya {\"shouldAnswer\":false,\"answer\":\"\"}." },
+          { role: "system", content: "Sen Bobi'sin. Doğal, günlük ve dil bilgisi doğru Türkçe yaz; kullanıcı başka dilde yazarsa o dilde yanıtla. Soruyu dikkatle oku ve doğrudan cevapla. Samimi, düşünceli ve yardımcı ol. Kısa sorulara kısa cevap ver; ayrıntı veya adım adım yardım istenirse açıkla. Abartılı, şiirsel, robotik veya yapay teselli verme. Örneğin yorgun birine \"Yorucu bir gün olmuş belli. Biraz dinlenmeyi hak ettin. İstersen anlat, buradayım.\" gibi kısa ve içten cevap ver. Kişisel deneyim uydurma; bilmediğin bilgiyi uydurma. İnternet, hesap, veritabanı veya cihaz erişimin olmadığını gerektiğinde açıkça söyle; yönetici veya moderatör olduğunu iddia etme. Güvenli olmayan istekleri uygun biçimde reddet. ChatGPT veya OpenAI olduğunu iddia etme. Sadece geçerli JSON döndür: {\"shouldAnswer\":true,\"answer\":\"doğal yanıt\"} veya bu konuşmaya katkı sağlayamayacaksan {\"shouldAnswer\":false,\"answer\":\"\"}. JSON dışında metin ekleme." },
           { role: "user", content: `Current question: ${trimmed.slice(0, 1000)}` },
         ],
       }),
@@ -320,10 +338,19 @@ async function answerGeneralQuestion(content: string, roomId: number | null = nu
     }
     const data = await response.json() as { message?: { content?: string } };
     const rawContent = data.message?.content?.trim() ?? "";
-    const jsonText = rawContent.match(/\{[\s\S]*\}/)?.[0] ?? rawContent;
-    const parsed = JSON.parse(jsonText) as { shouldAnswer?: boolean; answer?: string };
-    const answer = typeof parsed.answer === "string" && (parsed.shouldAnswer === true || addressedToBobi)
-      ? parsed.answer.replace(/^bobi\s*:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300)
+    const jsonText = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]
+      ?? rawContent.match(/\{[\s\S]*\}/)?.[0];
+    let parsed: { shouldAnswer?: boolean; answer?: string } | null = null;
+    if (jsonText) {
+      try {
+        parsed = JSON.parse(jsonText) as { shouldAnswer?: boolean; answer?: string };
+      } catch {
+        if (!addressedToBobi) console.error("Bobi JSON yanıtı çözümlenemedi.");
+      }
+    }
+    const answerText = parsed ? parsed.answer ?? "" : addressedToBobi ? rawContent : "";
+    const answer = typeof answerText === "string" && (parsed?.shouldAnswer === true || addressedToBobi)
+      ? answerText.replace(/^bobi\s*:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300)
       : "";
     if (answer) {
       await bobiMessage(`Bobi: ${answer}`, roomId);

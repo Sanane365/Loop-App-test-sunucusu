@@ -8,7 +8,7 @@
  * Boyutlandırma: height: 100dvh + fixed flex layout → asla büyüyüp küçülmez.
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { createContext, memo, useState, useEffect, useCallback, useContext, useRef } from "react";
 import { X, Trophy, Flame, ArrowLeft } from "lucide-react";
 import WordleGame from "./WordleGame";
 import XoxGame from "./XoxGame";
@@ -31,9 +31,20 @@ interface ScoreRow {
   lastAttempts:   number | null;
 }
 
+interface DmGameRecord {
+  highScore: number;
+  wins: number;
+  bestStreak: number;
+  lastPlayedDate: string | null;
+  lastResult: "won" | "lost" | null;
+  lastAttempts: number | null;
+}
+
 interface Props {
   isOpen:  boolean;
   onClose: () => void;
+  onHighScoreSaved?: () => void;
+  scoreScope?: "global" | "dm";
   me:      Player;
   other:   Player | null;
   initialGameId?: number | null;
@@ -44,6 +55,32 @@ const EMPTY_SCORE: ScoreRow = {
   currentStreak: 0, bestStreak: 0,
   lastPlayedDate: null, lastResult: null, lastAttempts: null,
 };
+
+const EMPTY_DM_RECORD: DmGameRecord = {
+  highScore: 0,
+  wins: 0,
+  bestStreak: 0,
+  lastPlayedDate: null,
+  lastResult: null,
+  lastAttempts: null,
+};
+
+const GameHighScoreContext = createContext<((gameSlug: string, score: number) => void) | null>(null);
+
+function useGameHighScore(gameSlug: string, score: number, gameEnded: boolean) {
+  const saveHighScore = useContext(GameHighScoreContext);
+  const submittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!gameEnded) {
+      submittedRef.current = false;
+      return;
+    }
+    if (!saveHighScore || score <= 0 || submittedRef.current) return;
+    submittedRef.current = true;
+    saveHighScore(gameSlug, score);
+  }, [gameEnded, gameSlug, saveHighScore, score]);
+}
 
 /* ── Oyun kartları tanımı ─────────────────────────────────────────────── */
 const GAME_CARDS = [
@@ -283,6 +320,7 @@ function WordPuzzleGame() {
   const [guess, setGuess] = useState("");
   const [feedback, setFeedback] = useState("Harfleri doğru sıraya koyup kelimeyi bul.");
   const [finished, setFinished] = useState(false);
+  useGameHighScore("puzzle", score, finished);
   const [lives, setLives] = useState(TOTAL_LIVES);
   const [timeLeft, setTimeLeft] = useState(QUESTION_TIME_MS);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -489,6 +527,7 @@ function EmojiRushGame() {
   const [timeLeft, setTimeLeft] = useState(20);
   const [message, setMessage] = useState("Hedef emojiyi bul ve tıkla!");
   const [isPlaying, setIsPlaying] = useState(true);
+  useGameHighScore("emoji", score, !isPlaying);
 
   const getBoardSize = (nextScore: number) => Math.min(3 + Math.floor(nextScore / 2), 6);
 
@@ -634,6 +673,7 @@ function SpeedTapGame() {
   const [startTime, setStartTime] = useState<number | null>(null);
   const [reactionTime, setReactionTime] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("tap", score, finished);
   const [showMissed, setShowMissed] = useState(false);
 
   const MAX_ROUNDS = 15;
@@ -861,6 +901,7 @@ function QuickMathGame() {
   const [timeLeft, setTimeLeft] = useState(10);
   const [message, setMessage] = useState("Doğru cevabı seç");
   const [finished, setFinished] = useState(false);
+  useGameHighScore("math", score, finished);
 
   const nextRound = useCallback((customMessage?: string) => {
     const nextQuestion = buildQuestion();
@@ -1002,6 +1043,7 @@ function MemoryGame() {
   const [moves, setMoves] = useState(0);
   const [matchedPairs, setMatchedPairs] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("memory", Math.max(1, 1000 - moves), finished);
 
   const resetBoard = () => {
     setCards(buildDeck());
@@ -1108,6 +1150,7 @@ function TargetGame() {
   const [message, setMessage] = useState("1 ile 100 arasında bir sayı tahmin et.");
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("target", score, finished);
 
   const resetRound = useCallback(() => {
     setTarget(Math.floor(Math.random() * 100) + 1);
@@ -1209,6 +1252,7 @@ function FallingCatchGame() {
   const [bombHit, setBombHit] = useState(false);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("catch", score, finished);
   const containerRef = useRef<HTMLDivElement>(null);
   const basketRef = useRef<HTMLDivElement>(null);
   
@@ -1441,6 +1485,7 @@ function TileBlitzGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("blitz", score, finished);
   const [message, setMessage] = useState("Hazırlanıyor...");
 
   const GRID_SIZE = 4;
@@ -1590,6 +1635,7 @@ function LetterDashGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("letter", score, finished);
   const [message, setMessage] = useState("Harfleri yaz!");
   const [letterDisplay, setLetterDisplay] = useState("");
   const [letterLifetime, setLetterLifetime] = useState(3);
@@ -1770,6 +1816,7 @@ function FlappyBirdGame() {
   const [score, setScore] = useState(0);
   const [started, setStarted] = useState(false);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("flappy", score, finished);
   const velocityRef = useRef(0);
   const birdYRef = useRef(45);
 
@@ -1854,6 +1901,7 @@ function SnakeGame() {
   const [score, setScore] = useState(0);
   const [started, setStarted] = useState(false);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("snake", score, finished);
   const directionRef = useRef<Direction>("right");
   const queuedDirectionRef = useRef<Direction>("right");
 
@@ -1933,6 +1981,7 @@ function ColorMemoryGame() {
   const [userIndex, setUserIndex] = useState(0);
   const [showing, setShowing] = useState(true);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("colors", Math.max(0, sequence.length - 1), finished);
 
   useEffect(() => {
     let cancelled = false;
@@ -1983,6 +2032,7 @@ function Game2048() {
   const [tiles, setTiles] = useState<number[]>(() => addTile(addTile(Array(16).fill(0))));
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("2048", score, finished);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
   function addTile(board: number[]) {
@@ -2059,6 +2109,7 @@ function MinesweeperGame() {
   const [finished, setFinished] = useState(false);
   const [won, setWon] = useState(false);
   const [flags, setFlags] = useState(0);
+  useGameHighScore("mines", board.filter(cell => cell.open && !cell.mine).length, finished);
 
   const neighbors = (index: number) => {
     const x = index % SIZE; const y = Math.floor(index / SIZE); const cells: number[] = [];
@@ -2243,6 +2294,7 @@ function MazeGame() {
   const [finished, setFinished] = useState(false);
   const [gameOver, setGameOver] = useState(false);
   const [time, setTime] = useState(0);
+  useGameHighScore("maze", finished ? level : Math.max(0, level - 1), finished || gameOver);
 
   const loadLevel = useCallback((nextLevel: number) => {
     const nextMap = generateMaze(nextLevel);
@@ -2468,6 +2520,7 @@ function RockPaperScissorsGame() {
   const [computerScore, setComputerScore] = useState(0);
   const [roundCount, setRoundCount] = useState(0);
   const [gameFinished, setGameFinished] = useState(false);
+  useGameHighScore("rps", playerScore, gameFinished);
 
   const determineWinner = (player: Choice, computer: Choice): "win" | "lose" | "draw" => {
     if (player === computer) return "draw";
@@ -2584,13 +2637,26 @@ function RockPaperScissorsGame() {
   );
 }
 
-export default function GamePanel({ isOpen, onClose, me, other, initialGameId = null }: Props) {
+function GamePanel({
+  isOpen,
+  onClose,
+  onHighScoreSaved,
+  scoreScope = "global",
+  me,
+  other,
+  initialGameId = null,
+}: Props) {
   const [view,       setView]       = useState<"select" | "wordle" | "xox" | "target" | "puzzle" | "memory" | "emoji" | "math" | "tap" | "catch" | "blitz" | "letter" | "flappy" | "snake" | "colors" | "2048" | "mines" | "rps" | "maze" | "space" | "neon" | "nova">(initialGameId ? "xox" : "select");
   const [myScore,    setMyScore]    = useState<ScoreRow>(EMPTY_SCORE);
   const [otherScore, setOtherScore] = useState<ScoreRow>(EMPTY_SCORE);
   const [loading,    setLoading]    = useState(false);
+  const [scoreError, setScoreError] = useState("");
   const [wordList,   setWordList]   = useState<string[] | null>(null);
   const [xoxStatus,  setXoxStatus]  = useState("published");
+  const [dmGameRecord, setDmGameRecord] = useState<{ gameSlug: string; my: DmGameRecord; other: DmGameRecord } | null>(null);
+  const [dmRecordError, setDmRecordError] = useState("");
+  const [dmRecordVersion, setDmRecordVersion] = useState(0);
+  const otherUserId = other?.id ?? null;
 
   /* Panel kapanınca seçici'ye dön */
   useEffect(() => { if (!isOpen) setView("select"); }, [isOpen]);
@@ -2606,21 +2672,64 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
 
   /* Skorları çek */
   const fetchScores = useCallback(async () => {
-    if (!isOpen) return;
+    if (!isOpen || scoreScope !== "global" || view !== "wordle") return;
     setLoading(true);
+    setScoreError("");
     try {
-      const qs  = other ? `?gameSlug=wordle&otherUserId=${other.id}` : "?gameSlug=wordle";
-      const res = await fetch(`/api/games/records${qs}`);
-      if (!res.ok) return;
-      const { my, other: otherR } = await res.json();
-      if (my)     setMyScore(my);
-      if (otherR) setOtherScore(otherR);
+      const qs  = otherUserId !== null ? `?gameSlug=wordle&otherUserId=${otherUserId}` : "?gameSlug=wordle";
+      const res = await fetch(`/api/games/records${qs}`, { credentials: "include", cache: "no-store" });
+      if (!res.ok) throw new Error("Skorlar alınamadı. Lütfen yeniden deneyin.");
+      const result = await res.json() as { my?: ScoreRow | null; other?: ScoreRow | null };
+      setMyScore(result.my ?? EMPTY_SCORE);
+      setOtherScore(result.other ?? EMPTY_SCORE);
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Skorlar alınamadı.");
     } finally {
       setLoading(false);
     }
-  }, [isOpen, other]);
+  }, [isOpen, otherUserId, scoreScope, view]);
 
   useEffect(() => { fetchScores(); }, [fetchScores]);
+
+  useEffect(() => {
+    if (!isOpen || scoreScope !== "dm" || view === "select") {
+      setDmGameRecord(null);
+      setDmRecordError("");
+      return;
+    }
+    if (otherUserId === null) {
+      setDmGameRecord(null);
+      setDmRecordError("Rekor karşılaştırması için birebir sohbet gerekli.");
+      return;
+    }
+
+    const controller = new AbortController();
+    setDmGameRecord(null);
+    setDmRecordError("");
+    fetch(`/api/games/dm-records?gameSlug=${encodeURIComponent(view)}&otherUserId=${otherUserId}`, {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async response => {
+        if (!response.ok) throw new Error("Rakip rekorları alınamadı.");
+        return await response.json() as { my?: Partial<DmGameRecord> | null; other?: Partial<DmGameRecord> | null };
+      })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setDmGameRecord({
+          gameSlug: view,
+          my: { ...EMPTY_DM_RECORD, ...result.my },
+          other: { ...EMPTY_DM_RECORD, ...result.other },
+        });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setDmRecordError(error instanceof Error ? error.message : "Rakip rekorları alınamadı.");
+        }
+      });
+    return () => controller.abort();
+  }, [isOpen, otherUserId, scoreScope, view, dmRecordVersion]);
 
   /* Kelime listesini çek */
   useEffect(() => {
@@ -2633,20 +2742,69 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
 
   /* Oyun bitti */
   const handleGameEnd = async (won: boolean, attempts: number) => {
-    await fetch("/api/games/records", {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify({ gameSlug: "wordle", won, attempts }),
-    });
-    fetchScores();
+    try {
+      if (scoreScope === "dm") {
+        if (otherUserId === null) throw new Error("Rekor kaydı için birebir sohbet gerekli.");
+        const response = await fetch("/api/games/dm-wordle-records", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ otherUserId, won, attempts }),
+        });
+        if (!response.ok) throw new Error("DM Wordle rekoru kaydedilemedi.");
+        setDmRecordVersion(version => version + 1);
+        return;
+      }
+
+      const response = await fetch("/api/games/records", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameSlug: "wordle", won, attempts }),
+      });
+      if (!response.ok) throw new Error("Skor kaydedilemedi. Lütfen yeniden deneyin.");
+      await fetchScores();
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Skor kaydedilemedi.");
+    }
   };
+
+  const saveGameHighScore = useCallback(async (gameSlug: string, score: number) => {
+    try {
+      if (scoreScope === "dm" && otherUserId === null) {
+        throw new Error("Rekor kaydı için birebir sohbet gerekli.");
+      }
+      const response = await fetch(scoreScope === "dm" ? "/api/games/dm-records" : "/api/games/high-scores", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(scoreScope === "dm" ? { gameSlug, score, otherUserId } : { gameSlug, score }),
+      });
+      if (!response.ok) throw new Error("Oyun rekoru kaydedilemedi.");
+      if (scoreScope === "dm") setDmRecordVersion(version => version + 1);
+      else onHighScoreSaved?.();
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Oyun rekoru kaydedilemedi.");
+    }
+  }, [onHighScoreSaved, otherUserId, scoreScope]);
 
   const iLead    = myScore.wins > otherScore.wins;
   const theyLead = otherScore.wins > myScore.wins && !!other;
   const tied     = myScore.wins === otherScore.wins && myScore.wins > 0;
+  const activeDmRecord = dmGameRecord?.gameSlug === view ? dmGameRecord : null;
+  const dmUsesWins = view === "wordle" || view === "xox";
+  const dmMyValue = activeDmRecord ? (dmUsesWins ? activeDmRecord.my.wins : activeDmRecord.my.highScore) : null;
+  const dmOtherValue = activeDmRecord ? (dmUsesWins ? activeDmRecord.other.wins : activeDmRecord.other.highScore) : null;
+  const dmMyMetric = view === "wordle"
+    ? `galibiyet · seri ${activeDmRecord?.my.bestStreak ?? 0}`
+    : view === "xox" ? "galibiyet" : "en iyi puan";
+  const dmOtherMetric = view === "wordle"
+    ? `galibiyet · seri ${activeDmRecord?.other.bestStreak ?? 0}`
+    : view === "xox" ? "galibiyet" : "en iyi puan";
 
-  const alreadyPlayed = myScore.lastPlayedDate === todayStr()
-    ? { result: myScore.lastResult as "won" | "lost", attempts: myScore.lastAttempts ?? 6 }
+  const wordleScore = scoreScope === "dm" && dmGameRecord?.gameSlug === "wordle" ? dmGameRecord.my : myScore;
+  const alreadyPlayed = wordleScore.lastPlayedDate === todayStr()
+    ? { result: wordleScore.lastResult as "won" | "lost", attempts: wordleScore.lastAttempts ?? 6 }
     : null;
 
   /* Günlük kelimeyi tam listeden hesapla */
@@ -2662,7 +2820,8 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
   if (!isOpen) return null;
 
   return (
-    /* Tam ekran kaplama — hiç boyut değişmez */
+    <GameHighScoreContext.Provider value={saveGameHighScore}>
+    {/* Tam ekran kaplama — hiç boyut değişmez */}
     <div
       className="fixed inset-0 z-[90] flex h-[100dvh] max-h-[100dvh] min-h-0 flex-col"
       style={{
@@ -2708,34 +2867,72 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
           className="rounded-2xl px-4 py-2.5 flex items-center"
           style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)" }}
         >
-          <PlayerCard
-            player={me}
-            score={myScore}
-            hasCrown={iLead || tied}
-            label="Sen"
-          />
-          <div className="flex flex-col items-center gap-0.5 px-4">
-            <span className="text-xl font-black text-white/25">vs</span>
-            {myScore.gamesPlayed > 0 && (
-              <span className="text-[10px] text-white/25 font-bold">
-                {myScore.wins}–{otherScore.wins}
-              </span>
-            )}
-          </div>
-          {other ? (
+          {scoreScope === "dm" ? (
+            other ? (
+              <>
+                <DmRecordCard
+                  player={me}
+                  label="Sen"
+                  value={dmMyValue}
+                  metric={dmMyMetric}
+                  hasCrown={dmMyValue !== null && dmOtherValue !== null && dmMyValue > dmOtherValue}
+                />
+                <div className="px-3 text-xl font-black text-white/25">vs</div>
+                <DmRecordCard
+                  player={other}
+                  label={other.displayName.split(" ")[0]}
+                  value={dmOtherValue}
+                  metric={dmOtherMetric}
+                  hasCrown={dmMyValue !== null && dmOtherValue !== null && dmOtherValue > dmMyValue}
+                />
+              </>
+            ) : (
+              <p className="w-full py-3 text-center text-xs font-semibold text-white/45">
+                Rekor karşılaştırması için birebir sohbet gerekli.
+              </p>
+            )
+          ) : (
+            <>
+              <PlayerCard
+                player={me}
+                score={myScore}
+                hasCrown={iLead || tied}
+                label="Sen"
+              />
+              <div className="flex flex-col items-center gap-0.5 px-4">
+                <span className="text-xl font-black text-white/25">vs</span>
+                {myScore.gamesPlayed > 0 && (
+                  <span className="text-[10px] text-white/25 font-bold">
+                    {myScore.wins}–{otherScore.wins}
+                  </span>
+                )}
+              </div>
+              {other ? (
             <PlayerCard
               player={other}
               score={otherScore}
               hasCrown={theyLead}
               label={other.displayName.split(" ")[0]}
             />
-          ) : (
-            <div className="flex-1 flex flex-col items-center gap-1 pt-5 opacity-30">
-              <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-sm">?</div>
-              <span className="text-[10px] text-white/40">Grup</span>
-            </div>
+              ) : (
+                <div className="flex-1 flex flex-col items-center gap-1 pt-5 opacity-30">
+                  <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-sm">?</div>
+                  <span className="text-[10px] text-white/40">Grup</span>
+                </div>
+              )}
+            </>
           )}
         </div>
+        {scoreScope === "global" && (loading || scoreError) && (
+          <p className={`mt-2 text-center text-[11px] ${scoreError ? "text-rose-300" : "text-white/45"}`} role={scoreError ? "alert" : "status"}>
+            {scoreError || "Skorlar yükleniyor…"}
+          </p>
+        )}
+        {scoreScope === "dm" && (scoreError || dmRecordError) && (
+          <p className="mt-2 text-center text-[11px] text-rose-300" role="alert">
+            {scoreError || dmRecordError}
+          </p>
+        )}
       </div>
 
       {/* ── İÇERİK (kalan alan, kaydırılabilir) ────────────────────────────────── */}
@@ -2944,8 +3141,45 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
         )}
       </div>
     </div>
+    </GameHighScoreContext.Provider>
   );
 }
+
+function DmRecordCard({
+  player,
+  label,
+  value,
+  metric,
+  hasCrown,
+}: {
+  player: Player;
+  label: string;
+  value: number | null;
+  metric: string;
+  hasCrown: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-center gap-1">
+      <div
+        className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full text-base font-black"
+        style={{
+          background: "linear-gradient(135deg,#7c3aed,#4f46e5)",
+          border: `2px solid ${hasCrown ? "#fbbf24" : "rgba(139,92,246,0.4)"}`,
+          boxShadow: hasCrown ? "0 0 10px rgba(251,191,36,0.45)" : "none",
+        }}
+      >
+        {player.avatarUrl
+          ? <img src={player.avatarUrl} alt={player.displayName} className="h-full w-full object-cover" />
+          : player.displayName.charAt(0).toUpperCase()}
+      </div>
+      <span className="max-w-[96px] truncate text-[10px] font-bold text-white/70">{label}</span>
+      <strong className="text-lg font-black text-white">{value === null ? "—" : value}</strong>
+      <span className="text-[9px] font-bold text-white/40">{metric}</span>
+    </div>
+  );
+}
+
+export default memo(GamePanel);
 
 function Cloud() {
   return (
@@ -3013,6 +3247,7 @@ function NovaRushGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(20);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("nova", score, gameOver);
   const [level, setLevel] = useState(1);
 
   const randomCell = useCallback(() => ({
@@ -3143,6 +3378,7 @@ function NeonTapGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(20);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("neon", score, gameOver);
   const [streak, setStreak] = useState(0);
 
   const optionCount = Math.min(5 + round - 1, baseColors.length);
@@ -3278,6 +3514,7 @@ function SpaceEscapeGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(totalTime);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("space", score, gameOver);
   const [active, setActive] = useState(true);
 
   const startNewGame = useCallback(() => {

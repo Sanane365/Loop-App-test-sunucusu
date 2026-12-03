@@ -1057,42 +1057,44 @@ export default function Chat() {
                     {/* Text bubble */}
                     {(msg.type === "text" || isBobi || isModi) && (
                       <>
-                        <div
-                          className={`px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm overflow-hidden ${
-                            isMe
-                              ? "bg-primary/10 dark:bg-primary/20 text-foreground rounded-3xl rounded-br-md"
-                              : isModi
-                                ? "bg-violet-500/[0.06] border border-violet-400/30 text-foreground rounded-3xl rounded-bl-md"
-                              : isBobi
-                                ? "bg-primary/[0.07] border border-primary/30 text-foreground rounded-3xl rounded-bl-md shadow-[0_2px_12px_rgba(99,102,241,0.12)]"
-                                : "bg-card border border-border text-foreground rounded-3xl rounded-bl-md"
-                          }`}
-                          style={{ wordBreak: "break-word", overflowWrap: "anywhere" }}
-                        >
-                          {(() => {
-                            const c = msg.content ?? "";
-                            if (c.startsWith("__LOOP_REPLY__:")) {
-                              const withoutPrefix = c.slice("__LOOP_REPLY__:".length);
-                              const nl = withoutPrefix.indexOf("\n");
-                              const header = nl !== -1 ? withoutPrefix.slice(0, nl) : withoutPrefix;
-                              const actual = nl !== -1 ? withoutPrefix.slice(nl + 1) : "";
-                              const colon = header.indexOf(":");
-                              const refName = colon !== -1 ? header.slice(0, colon) : header;
-                              const refSnippet = colon !== -1 ? header.slice(colon + 1) : "";
-                              return (
-                                <>
-                                  <div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm overflow-hidden ${isMe ? "bg-primary/10" : "bg-muted/50"}`} style={{ maxWidth: "100%" }}>
-                                    <p className="text-[11px] font-bold text-primary leading-none truncate">{refName}</p>
-                                    <p className="text-[11px] text-muted-foreground leading-snug mt-0.5 overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{refSnippet}</p>
-                                  </div>
-                                  {renderMessage(actual)}
-                                </>
-                              );
-                            }
-                            return renderMessage(c);
-                          })()}
+                        <div className="flex w-fit max-w-full flex-col">
+                          <div
+                            className={`min-w-0 max-w-full px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm overflow-hidden ${
+                              isMe
+                                ? "bg-primary/10 dark:bg-primary/20 text-foreground rounded-3xl rounded-br-md"
+                                : isModi
+                                  ? "bg-violet-500/[0.06] border border-violet-400/30 text-foreground rounded-3xl rounded-bl-md"
+                                : isBobi
+                                  ? "bg-primary/[0.07] border border-primary/30 text-foreground rounded-3xl rounded-bl-md shadow-[0_2px_12px_rgba(99,102,241,0.12)]"
+                                  : "bg-card border border-border text-foreground rounded-3xl rounded-bl-md"
+                            }`}
+                            style={{ wordBreak: "break-word", overflowWrap: "anywhere" }}
+                          >
+                            {(() => {
+                              const c = msg.content ?? "";
+                              if (c.startsWith("__LOOP_REPLY__:")) {
+                                const withoutPrefix = c.slice("__LOOP_REPLY__:".length);
+                                const nl = withoutPrefix.indexOf("\n");
+                                const header = nl !== -1 ? withoutPrefix.slice(0, nl) : withoutPrefix;
+                                const actual = nl !== -1 ? withoutPrefix.slice(nl + 1) : "";
+                                const colon = header.indexOf(":");
+                                const refName = colon !== -1 ? header.slice(0, colon) : header;
+                                const refSnippet = colon !== -1 ? header.slice(colon + 1) : "";
+                                return (
+                                  <>
+                                    <div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-primary/10" : "bg-muted/50"}`}>
+                                      <p className="text-[11px] font-bold text-primary leading-none truncate">{refName}</p>
+                                      <p className="mt-0.5 min-w-0 overflow-hidden text-[11px] leading-snug text-muted-foreground" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p>
+                                    </div>
+                                    {renderMessage(actual)}
+                                  </>
+                                );
+                              }
+                              return renderMessage(c);
+                            })()}
+                          </div>
+                          {messageReactionBadge}
                         </div>
-                        {messageReactionBadge}
                         {/* Timestamp */}
                         <span className="text-[10px] text-muted-foreground mt-0.5 mx-1">
                           {formatMsgTime(msg.createdAt)}
@@ -1102,49 +1104,55 @@ export default function Chat() {
 
                     {/* Image */}
                     {(msg.type as string) === "image" && msg.content && (
-                      <div className="flex w-fit max-w-[220px] flex-col">
-                        <div className="rounded-2xl overflow-hidden border border-border shadow-sm">
-                          <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                      <div>
+                        <div className="flex w-fit max-w-[220px] flex-col">
+                          <div className="rounded-2xl overflow-hidden border border-border shadow-sm">
+                            <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                          </div>
+                          {messageReactionBadge}
                         </div>
-                        {messageReactionBadge}
                         <div className="text-[10px] text-muted-foreground px-3 py-1">{formatMsgTime(msg.createdAt)}</div>
                       </div>
                     )}
 
                     {/* GIF */}
                     {msg.type === "gif" && msg.gifUrl && (
-                      <div className="flex w-fit max-w-[200px] flex-col">
-                        <img src={msg.gifUrl} alt="GIF" className="rounded-2xl max-w-[200px] h-auto border border-border shadow-sm" />
-                        {messageReactionBadge}
+                      <div>
+                        <div className="flex w-fit max-w-[200px] flex-col">
+                          <img src={msg.gifUrl} alt="GIF" className="rounded-2xl max-w-[200px] h-auto border border-border shadow-sm" />
+                          {messageReactionBadge}
+                        </div>
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
                     )}
 
                     {/* Voice */}
                     {msg.type === "voice" && msg.voiceUrl && (
-                      <div className="flex w-fit flex-col">
-                        <button
-                          onClick={() => handlePlayVoice(msg.id, msg.voiceUrl!)}
-                          className={`px-4 py-3 rounded-3xl flex items-center gap-3 transition-colors shadow-sm ${
-                            isMe
-                              ? "bg-primary/10 text-foreground rounded-br-md hover:bg-primary/20"
-                              : "bg-card border border-border text-foreground rounded-bl-md hover:bg-muted"
-                          }`}
-                        >
-                          {playingId === msg.id ? (
-                            <StopCircle className="w-5 h-5 flex-shrink-0 text-primary" />
-                          ) : (
-                            <div className="w-0 h-0 border-t-[6px] border-t-transparent border-l-[10px] border-l-primary border-b-[6px] border-b-transparent ml-0.5 flex-shrink-0" />
-                          )}
-                          <div className="flex gap-0.5 items-center h-4">
-                            {Array(14).fill(0).map((_, i) => (
-                              <div key={i} className={`w-0.5 rounded-full bg-primary/60 transition-all ${playingId === msg.id ? "animate-pulse" : ""}`}
-                                style={{ height: `${20 + Math.sin(i * 1.1) * 60}%` }} />
-                            ))}
-                          </div>
-                          <span className="text-xs font-mono text-muted-foreground">{msg.voiceDuration || 0}s</span>
-                        </button>
-                        {messageReactionBadge}
+                      <div>
+                        <div className="flex w-fit flex-col">
+                          <button
+                            onClick={() => handlePlayVoice(msg.id, msg.voiceUrl!)}
+                            className={`px-4 py-3 rounded-3xl flex items-center gap-3 transition-colors shadow-sm ${
+                              isMe
+                                ? "bg-primary/10 text-foreground rounded-br-md hover:bg-primary/20"
+                                : "bg-card border border-border text-foreground rounded-bl-md hover:bg-muted"
+                            }`}
+                          >
+                            {playingId === msg.id ? (
+                              <StopCircle className="w-5 h-5 flex-shrink-0 text-primary" />
+                            ) : (
+                              <div className="w-0 h-0 border-t-[6px] border-t-transparent border-l-[10px] border-l-primary border-b-[6px] border-b-transparent ml-0.5 flex-shrink-0" />
+                            )}
+                            <div className="flex gap-0.5 items-center h-4">
+                              {Array(14).fill(0).map((_, i) => (
+                                <div key={i} className={`w-0.5 rounded-full bg-primary/60 transition-all ${playingId === msg.id ? "animate-pulse" : ""}`}
+                                  style={{ height: `${20 + Math.sin(i * 1.1) * 60}%` }} />
+                              ))}
+                            </div>
+                            <span className="text-xs font-mono text-muted-foreground">{msg.voiceDuration || 0}s</span>
+                          </button>
+                          {messageReactionBadge}
+                        </div>
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
                     )}

@@ -12,6 +12,9 @@ if (!process.env.DATABASE_URL) {
 }
 
 export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.on("error", (error) => {
+  console.error("Unexpected idle PostgreSQL client error:", error);
+});
 export const db = drizzle(pool, { schema });
 
 let messageLikesTableMigration: Promise<void> | undefined;

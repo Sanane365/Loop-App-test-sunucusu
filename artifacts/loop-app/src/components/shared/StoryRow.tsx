@@ -10,6 +10,7 @@ import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
 import { useQueryClient } from "@tanstack/react-query";
 import { markStoryViewed } from "./StoryNavigation";
+import { isVideoStory } from "@/lib/storyVideo";
 
 export function StoryRow() {
   const queryClient = useQueryClient();
@@ -84,6 +85,7 @@ export function StoryRow() {
         {!isLoading && userStories?.map((us, idx) => {
           const isOwnStory = us.user.id === user?.id;
           const latestStory = us.stories?.[0];
+          const latestStoryIsVideo = latestStory && isVideoStory(latestStory.mediaType, latestStory.mediaUrl);
           const timeAgo = latestStory
             ? formatDistanceToNow(new Date(latestStory.createdAt), { locale: tr, addSuffix: false })
                 .replace("yaklaşık ", "").replace(" dakika", "d").replace(" saat", "s")
@@ -104,7 +106,7 @@ export function StoryRow() {
                 {us.user.storyPreviewUrl ? (
                   <img src={us.user.storyPreviewUrl} alt={`${us.user.username} hikaye ön izleme kapağı`} className="w-full h-full object-cover" />
                 ) : latestStory?.mediaUrl ? (
-                  latestStory.mediaType === "video" ? (
+                  latestStoryIsVideo ? (
                     <video src={latestStory.mediaUrl} className="w-full h-full object-cover" muted playsInline />
                   ) : (
                     <img src={latestStory.mediaUrl} alt={us.user.username} className="w-full h-full object-cover" />

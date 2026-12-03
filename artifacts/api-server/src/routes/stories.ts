@@ -11,6 +11,15 @@ import { v4 as uuidv4 } from "uuid";
 import fs from "fs";
 
 const router = Router();
+const videoMediaUrlPattern = /\.(?:mp4|webm|mov|m4v|avi|ogg|ogv|3gp|mkv)(?:[?#]|$)/i;
+
+function resolveStoryMediaType(mediaType: unknown, mediaUrl: unknown): string {
+  const declaredType = typeof mediaType === "string" ? mediaType : "";
+  const url = typeof mediaUrl === "string" ? mediaUrl : "";
+  return declaredType.toLowerCase().startsWith("video") || videoMediaUrlPattern.test(url)
+    ? "video"
+    : declaredType || "image";
+}
 
 await Promise.all([
   ensureStoryVisibilityExclusionsTable(),
@@ -44,7 +53,7 @@ const storage = multer.diskStorage({
     cb(null, `${uuidv4()}${ext}`);
   },
 });
-const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } });
+const upload = multer({ storage, limits: { fileSize: 100 * 1024 * 1024 } });
 
 router.get("/stories", async (req, res) => {
   try {
@@ -93,7 +102,7 @@ router.get("/stories", async (req, res) => {
             userId: s.userId,
             user,
             mediaUrl: s.mediaUrl,
-            mediaType: s.mediaType,
+            mediaType: resolveStoryMediaType(s.mediaType, s.mediaUrl),
             storyText: s.storyText,
             storyTextColor: s.storyTextColor,
             storyTextBackground: s.storyTextBackground,
@@ -124,7 +133,10 @@ router.get("/stories/archive", requireAuth, async (req, res) => {
       .where(and(eq(storiesTable.userId, req.user!.id), eq(storiesTable.archived, true)))
       .orderBy(desc(storiesTable.createdAt));
     res.set("Cache-Control", "no-store");
-    res.json(archivedStories);
+    res.json(archivedStories.map((story) => ({
+      ...story,
+      mediaType: resolveStoryMediaType(story.mediaType, story.mediaUrl),
+    })));
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Hikaye arşivi alınamadı" });
@@ -192,11 +204,12 @@ router.post("/stories", requireAuth, async (req, res) => {
       res.status(400).json({ error: "mediaUrl required" });
       return;
     }
+    const resolvedMediaType = resolveStoryMediaType(mediaType, mediaUrl);
 
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const [story] = await db
       .insert(storiesTable)
-      .values({ userId: req.user!.id, mediaUrl, mediaType: mediaType || "image", storyText: storyText?.trim() || null, storyTextColor: storyTextColor || null, storyTextBackground: storyTextBackground || null, expiresAt })
+      .values({ userId: req.user!.id, mediaUrl, mediaType: resolvedMediaType, storyText: storyText?.trim() || null, storyTextColor: storyTextColor || null, storyTextBackground: storyTextBackground || null, expiresAt })
       .returning();
 
     const mentions = [...new Set(
@@ -214,14 +227,14 @@ router.post("/stories", requireAuth, async (req, res) => {
           userId: mentionedUser.id,
           fromUserId: req.user!.id,
           type: "story_mention",
-          data: { storyId: story.id, mediaUrl, mediaType: mediaType || "image", text: "Loopda sizden bahsetti" },
+          data: { storyId: story.id, mediaUrl, mediaType: resolvedMediaType, text: "Loopda sizden bahsetti" },
         });
         await db.insert(directMessagesTable).values({
           senderId: req.user!.id,
           receiverId: mentionedUser.id,
           content: `__LOOP_STORY_MENTION__:${story.id}:Loopda sizden bahsetti`,
           mediaUrl,
-          mediaType: mediaType || "image",
+          mediaType: resolvedMediaType,
         });
       }
     }
@@ -240,14 +253,32 @@ router.post("/stories", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/stories/upload", requireAuth, upload.single("file"), async (req, res) => {
+router.post("/stories/upload", requireAuth, (req, res, next) => {
+  upload.single("file")(req, res, (error) => {
+    if (!error) {
+      next();
+      return;
+    }
+    if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+      res.status(413).json({ error: "Hikaye videosu en fazla 100 MB olabilir." });
+      return;
+    }
+    req.log.error({ err: error }, "Story upload failed");
+    res.status(400).json({ error: "Video yüklenemedi. Dosya biçimini kontrol edip tekrar deneyin." });
+  });
+}, async (req, res) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: "No file uploaded" });
       return;
     }
+    if (req.file.size === 0) {
+      await fs.promises.unlink(req.file.path);
+      res.status(400).json({ error: "Yüklenen video dosyası boş." });
+      return;
+    }
     const url = `/api/uploads/${req.file.filename}`;
-    const type = req.file.mimetype.startsWith("video") ? "video" : "image";
+    const type = resolveStoryMediaType(req.file.mimetype, req.file.originalname);
     res.json({ url, type });
   } catch (err) {
     req.log.error(err);

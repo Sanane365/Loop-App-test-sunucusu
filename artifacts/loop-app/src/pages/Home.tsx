@@ -15,7 +15,7 @@ import { BottomNav } from "@/components/layout/BottomNav";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { splitVideoForStories } from "@/lib/storyVideo";
+import { appendStoryDurationToUrl, splitVideoForStories } from "@/lib/storyVideo";
 import { useLanguage } from "@/hooks/use-language";
 
 type FilterType = "trend" | "takipte" | "yeni" | "bulten" | "sana-ozel" | "anonim-sorular" | "kitaplar";
@@ -320,7 +320,10 @@ function LoopShareBottomSheet({
           const upload = await fetch("/api/stories/upload", { method: "POST", body: formData });
           if (!upload.ok) { allOk = false; break; }
           const uploadedUrl = (await upload.json()).url as string;
-          mediaUrl = `${uploadedUrl}${uploadedUrl.includes("?") ? "&" : "?"}story-share=loop:${loop.id}`;
+          mediaUrl = appendStoryDurationToUrl(
+            `${uploadedUrl}${uploadedUrl.includes("?") ? "&" : "?"}story-share=loop:${loop.id}`,
+            storyFile.storyDuration,
+          );
         }
         const r = await fetch("/api/stories", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaUrl, mediaType: storyMediaType }) });
         if (!r.ok) { allOk = false; break; }
@@ -620,7 +623,7 @@ function LoopFeatureCard({
           <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 pb-2 pt-4 sm:px-5 sm:pt-5">
             <div className="flex min-w-0 items-center gap-3">
               {loop.avatar ? (
-                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-cover shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-contain object-center shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
               ) : (
                 <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[13px] font-black text-white">
                   {avatarInitial}
@@ -847,7 +850,7 @@ function MiniLoopCard({ loop, onOpen }: { loop: HomeMiniLoop; onOpen: (loop: Hom
         )}
         <div className="mb-1.5 flex items-center gap-1.5">
           {loop.avatar ? (
-            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-cover" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-contain object-center" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
           ) : (
             <div className="flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[10px] font-black text-white">
               {avatarInitial}
@@ -1471,7 +1474,7 @@ export default function Home() {
                               <span className="text-xs text-muted-foreground">Anonim soru →</span>
                               <Link href={`/profile/${q.username}`} className="flex items-center gap-1.5 group">
                                 {q.avatar_url ? (
-                                  <img src={q.avatar_url} className="w-5 h-5 rounded-full object-cover border border-border" alt={q.display_name} />
+                                  <img src={q.avatar_url} className="w-5 h-5 rounded-full object-contain object-center border border-border" alt={q.display_name} />
                                 ) : (
                                   <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-[9px] font-bold text-primary">
                                     {q.display_name?.charAt(0)}
@@ -1493,7 +1496,7 @@ export default function Home() {
                             <div className="flex gap-2 items-start mb-2">
                               <div className="flex-shrink-0 mt-0.5">
                                 {q.avatar_url ? (
-                                  <img src={q.avatar_url} className="w-6 h-6 rounded-full object-cover border border-border" alt={q.display_name} />
+                                  <img src={q.avatar_url} className="w-6 h-6 rounded-full object-contain object-center border border-border" alt={q.display_name} />
                                 ) : (
                                   <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center text-[10px] font-bold text-primary">
                                     {q.display_name?.charAt(0)}
@@ -1534,7 +1537,7 @@ export default function Home() {
                                   <div key={c.id} className="flex gap-2 items-start">
                                     <div className="w-5 h-5 rounded-full bg-muted flex-shrink-0 overflow-hidden mt-0.5">
                                       {c.avatar_url
-                                        ? <img src={c.avatar_url} className="w-full h-full object-cover" alt={c.display_name} />
+                                        ? <img src={c.avatar_url} className="w-full h-full object-contain object-center" alt={c.display_name} />
                                         : <span className="w-full h-full flex items-center justify-center text-[8px] font-bold">{c.display_name?.charAt(0)}</span>}
                                     </div>
                                     <div className="flex-1 bg-muted/60 rounded-xl px-2.5 py-1.5">
@@ -1817,7 +1820,7 @@ export default function Home() {
 
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#090611] via-[#090611]/70 to-transparent p-4">
                 <div className="mb-3 flex items-center gap-2">
-                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-cover" />
+                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-contain object-center" />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-white">{selectedLoop.creator}</p>
                     <p className="truncate text-[10px] text-violet-100/80">{selectedLoop.tag}</p>

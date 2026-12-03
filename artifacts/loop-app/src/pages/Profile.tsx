@@ -812,16 +812,27 @@ export default function Profile() {
   const handleSaveThought = async () => {
     setThoughtSaving(true);
     try {
-      await fetch("/api/users/me", {
+      const response = await fetch("/api/users/me/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ thought: thoughtText }),
       });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(result?.error || "Pano mesajı kaydedilemedi.");
+      }
       queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
       setThoughtOpen(false);
       toast({ title: "Pano mesajı güncellendi" });
-    } catch { toast({ title: "Hata", variant: "destructive" }); }
-    setThoughtSaving(false);
+    } catch (error) {
+      toast({
+        title: "Hata",
+        description: error instanceof Error ? error.message : "Pano mesajı kaydedilemedi.",
+        variant: "destructive",
+      });
+    } finally {
+      setThoughtSaving(false);
+    }
   };
 
   // Profil fotoğrafı önizleme (uzun basış)

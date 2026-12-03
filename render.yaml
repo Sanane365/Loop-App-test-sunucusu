@@ -16,6 +16,11 @@ services:
           property: connectionString
       - key: ADMIN_BOOTSTRAP_TOKEN
         generateValue: true
+      # Add the Ollama Cloud key in Render; never commit the secret here.
+      - key: OLLAMA_API_KEY
+        sync: false
+      - key: OLLAMA_MODEL
+        value: gemma4:31b
 
 databases:
   - name: loop-app-test-db

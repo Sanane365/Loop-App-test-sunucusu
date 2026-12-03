@@ -44,7 +44,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getListStoriesQueryKey } from "@workspace/api-client-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/lib/auth";
-import { splitVideoForStories } from "@/lib/storyVideo";
+import {
+  appendStoryDurationToUrl,
+  getSupportedStoryRecorderMimeType,
+  splitVideoForStories,
+  withStoryDuration,
+  type StoryVideoFile,
+} from "@/lib/storyVideo";
 
 type PostType =
   | "post"
@@ -156,6 +162,8 @@ export default function Create() {
     null,
   );
   const [isUploading, setIsUploading] = useState(false);
+  const [storyUploadStage, setStoryUploadStage] = useState<"preparing" | "uploading" | "saving" | null>(null);
+  const [storyUploadProgress, setStoryUploadProgress] = useState(0);
   const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
   const [books, setBooks] = useState<SharedBook[]>([]);
   const [selectedBookId, setSelectedBookId] = useState("");
@@ -975,9 +983,17 @@ export default function Create() {
     return () => video.removeEventListener("timeupdate", handleTrim);
   }, [storyTrimEnd, mediaPreview]);
 
-  const createEditedStoryVideo = async (): Promise<File> => {
-    if (!mediaFile || !mediaPreview || !mediaFile.type.startsWith("video/")) return mediaFile as File;
-    if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement.prototype.captureStream !== "function") return mediaFile;
+  const createEditedStoryVideo = async (): Promise<StoryVideoFile> => {
+    const previewDuration = storyVideoRef.current?.duration;
+    const durationHint = typeof previewDuration === "number" &&
+      Number.isFinite(previewDuration) && previewDuration > 0
+      ? previewDuration
+      : undefined;
+    if (!mediaFile) throw new Error("Önce bir video seçin.");
+    if (!mediaPreview || !mediaFile.type.startsWith("video/")) return withStoryDuration(mediaFile, durationHint);
+    if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+      return withStoryDuration(mediaFile, durationHint);
+    }
 
     const source = document.createElement("video");
     source.src = mediaPreview;
@@ -992,7 +1008,7 @@ export default function Create() {
     canvas.width = STORY_CANVAS_WIDTH;
     canvas.height = STORY_CANVAS_HEIGHT;
     const context = canvas.getContext("2d");
-    if (!context) return mediaFile;
+    if (!context) return withStoryDuration(mediaFile, source.duration);
     const overlay = storyOverlayPreview ? await new Promise<HTMLImageElement>((resolve, reject) => {
       const image = new Image();
       image.onload = () => resolve(image);
@@ -1000,11 +1016,12 @@ export default function Create() {
       image.src = storyOverlayPreview;
     }) : null;
     const canvasStream = canvas.captureStream(30);
-    const captureStream = (source as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream;
-    const sourceStream = typeof captureStream === "function" ? captureStream.call(source) : null;
-    sourceStream?.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
-    const mimeType = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
-      .find((type) => MediaRecorder.isTypeSupported(type)) || "";
+    const audioContext = new AudioContext();
+    const audioSource = audioContext.createMediaElementSource(source);
+    const audioDestination = audioContext.createMediaStreamDestination();
+    audioSource.connect(audioDestination);
+    audioDestination.stream.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
+    const mimeType = getSupportedStoryRecorderMimeType();
     const recorder = new MediaRecorder(canvasStream, mimeType ? { mimeType } : undefined);
     const chunks: Blob[] = [];
     recorder.ondataavailable = (event) => { if (event.data.size > 0) chunks.push(event.data); };
@@ -1103,23 +1120,56 @@ export default function Create() {
       }
     };
 
-    return await new Promise<File>((resolve, reject) => {
+    return await new Promise<StoryVideoFile>((resolve, reject) => {
+      let frameId = 0;
+      let settled = false;
+      const stopTracks = () => {
+        canvasStream.getTracks().forEach((track) => track.stop());
+        audioSource.disconnect();
+        if (audioContext.state !== "closed") {
+          void audioContext.close().catch((error) => console.error("Hikaye ses kaynağı kapatılamadı", error));
+        }
+      };
       const finish = () => {
         cancelAnimationFrame(frameId);
+        source.pause();
         if (recorder.state !== "inactive") recorder.stop();
-        canvasStream.getTracks().forEach((track) => track.stop());
       };
-      let frameId = 0;
-      recorder.onstop = () => resolve(new File([new Blob(chunks, { type: mimeType || "video/webm" })], `${mediaFile.name.replace(/\.[^.]+$/, "")}-edited.webm`, { type: mimeType || "video/webm" }));
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cancelAnimationFrame(frameId);
+        source.pause();
+        if (recorder.state !== "inactive") recorder.stop();
+        stopTracks();
+        reject(error instanceof Error ? error : new Error("Düzenlenmiş video oluşturulamadı"));
+      };
+      recorder.onstop = () => {
+        if (settled) return;
+        settled = true;
+        cancelAnimationFrame(frameId);
+        source.pause();
+        const recordedType = recorder.mimeType || mimeType || chunks.find((chunk) => chunk.type)?.type || mediaFile.type;
+        const recordedBlob = new Blob(chunks, { type: recordedType });
+        stopTracks();
+        if (recordedBlob.size === 0) {
+          resolve(withStoryDuration(mediaFile, source.duration));
+          return;
+        }
+        const extension = recordedType.includes("mp4") ? "mp4" : "webm";
+        const editedFile = new File([recordedBlob], `${mediaFile.name.replace(/\.[^.]+$/, "")}-edited.${extension}`, { type: recordedType });
+        resolve(withStoryDuration(editedFile, (endTime - startTime) / storySpeed));
+      };
       source.ontimeupdate = () => { if (source.currentTime >= endTime) { source.pause(); finish(); } };
       const render = () => { drawFrame(); frameId = requestAnimationFrame(render); };
-      recorder.onerror = () => { finish(); reject(new Error("Düzenlenmiş video oluşturulamadı")); };
-      recorder.start(200);
-      render();
-      void source.play().catch((error) => {
-        finish();
-        reject(error);
-      });
+      recorder.onerror = () => fail(new Error("Düzenlenmiş video oluşturulamadı"));
+      try {
+        recorder.start(200);
+        render();
+        void audioContext.resume().then(() => source.play()).catch(fail);
+      } catch (error) {
+        fail(error);
+      }
     });
   };
 
@@ -1701,38 +1751,96 @@ export default function Create() {
     if (!mediaFile) return;
     try {
       setIsUploading(true);
+      setStoryUploadStage("preparing");
+      setStoryUploadProgress(0);
+      storyVideoRef.current?.pause();
       const editedFile = mediaFile.type.startsWith("video/")
         ? await createEditedStoryVideo()
         : await createEditedStoryImage();
-      const storyFiles = (editedFile || mediaFile).type.startsWith("video/")
-        ? await splitVideoForStories(editedFile || mediaFile)
-        : [editedFile || mediaFile];
+      const preparedFile = editedFile || mediaFile;
+      const durationHint = "storyDuration" in preparedFile &&
+        typeof preparedFile.storyDuration === "number"
+        ? preparedFile.storyDuration
+        : undefined;
+      const storyFiles: StoryVideoFile[] = preparedFile.type.startsWith("video/")
+        ? await splitVideoForStories(preparedFile, durationHint)
+        : [withStoryDuration(preparedFile)];
+      if (storyFiles.some((file) => file.size === 0)) {
+        throw new Error("Video dosyası boş oluşturuldu. Videoyu yeniden seçip deneyin.");
+      }
+      const totalFileSize = storyFiles.reduce((total, file) => total + file.size, 0);
+      let uploadedSize = 0;
       for (let index = 0; index < storyFiles.length; index += 1) {
         const formData = new FormData();
         formData.append("file", storyFiles[index]);
-        const uploadRes = await fetch("/api/stories/upload", { method: "POST", body: formData });
-        if (!uploadRes.ok) throw new Error("Upload failed");
-        const { url, type } = await uploadRes.json();
+        setStoryUploadStage("uploading");
+        const uploadData = await new Promise<{ url: string; type: string }>((resolve, reject) => {
+          const request = new XMLHttpRequest();
+          request.open("POST", "/api/stories/upload");
+          request.withCredentials = true;
+          request.upload.onprogress = (event) => {
+            if (event.lengthComputable && totalFileSize > 0) {
+              const fileProgress = Math.min(1, event.loaded / event.total);
+              const totalProgress = (uploadedSize + storyFiles[index]!.size * fileProgress) / totalFileSize;
+              setStoryUploadProgress(Math.min(99, Math.round(totalProgress * 100)));
+            }
+          };
+          request.onload = () => {
+            let responseData: unknown;
+            try {
+              responseData = JSON.parse(request.responseText);
+            } catch {
+              reject(new Error(`Video yüklenemedi (HTTP ${request.status}).`));
+              return;
+            }
+            if (!responseData || typeof responseData !== "object" || Array.isArray(responseData)) {
+              reject(new Error("Sunucudan geçerli bir video yanıtı alınamadı."));
+              return;
+            }
+            const data = responseData as Record<string, unknown>;
+            if (request.status < 200 || request.status >= 300) {
+              reject(new Error(typeof data.error === "string" ? data.error : `Video yüklenemedi (HTTP ${request.status}).`));
+              return;
+            }
+            if (typeof data.url !== "string" || typeof data.type !== "string") {
+              reject(new Error("Sunucudan geçerli bir video adresi alınamadı."));
+              return;
+            }
+            resolve({ url: data.url, type: data.type });
+          };
+          request.onerror = () => reject(new Error("Video yüklenirken ağ bağlantısı kesildi."));
+          request.onabort = () => reject(new Error("Video yüklemesi iptal edildi."));
+          request.send(formData);
+        });
+        uploadedSize += storyFiles[index]!.size;
+        setStoryUploadProgress(Math.round((uploadedSize / totalFileSize) * 100));
+        setStoryUploadStage("saving");
         const storyRes = await fetch("/api/stories", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mediaUrl: url, mediaType: type, storyText: index === 0 ? [...storyTextLayers.map((layer) => layer.text), storyText].filter(Boolean).join("\n") : "", storyTextColor, storyTextBackground }),
+          credentials: "include",
+          body: JSON.stringify({ mediaUrl: appendStoryDurationToUrl(uploadData.url, storyFiles[index]!.storyDuration), mediaType: uploadData.type, storyText: index === 0 ? [...storyTextLayers.map((layer) => layer.text), storyText].filter(Boolean).join("\n") : "", storyTextColor, storyTextBackground }),
         });
-        if (!storyRes.ok) throw new Error("Story failed");
+        if (!storyRes.ok) {
+          const storyData: { error?: string } = await storyRes.json().catch(() => ({}));
+          throw new Error(storyData.error || `Hikaye kaydedilemedi (HTTP ${storyRes.status}).`);
+        }
       }
+      setStoryUploadProgress(100);
       await queryClient.invalidateQueries({ queryKey: getListStoriesQueryKey() });
       toast({ title: "Hikaye paylaşıldı! 24 saat görünür." });
       setLocation(
         postType === "trailer" ? "/notebook?tab=akis&flow=fragmanlar" : "/",
       );
-    } catch {
+    } catch (error) {
       toast({
         title: "Hata",
-        description: "Hikaye paylaşılamadı.",
+        description: error instanceof Error ? error.message : "Hikaye paylaşılamadı.",
         variant: "destructive",
       });
     } finally {
       setIsUploading(false);
+      setStoryUploadStage(null);
     }
   };
 
@@ -1909,6 +2017,34 @@ export default function Create() {
                 {isUploading ? "Yükleniyor..." : "Paylaş"}
               </Button>
             </div>
+
+            {storyUploadStage && (
+              <div className="pointer-events-none absolute inset-x-4 top-20 z-40 mx-auto max-w-lg rounded-xl border border-white/10 bg-black/75 px-4 py-3 text-white shadow-xl backdrop-blur-md" role="status" aria-live="polite">
+                <div className="mb-2 flex items-center justify-between gap-3 text-xs font-medium">
+                  <span>
+                    {storyUploadStage === "preparing"
+                      ? "Video hazırlanıyor..."
+                      : storyUploadStage === "uploading"
+                        ? "Video yükleniyor"
+                        : "Hikaye kaydediliyor..."}
+                  </span>
+                  {storyUploadStage === "uploading" && <span>{storyUploadProgress}%</span>}
+                </div>
+                <div
+                  className="h-1.5 overflow-hidden rounded-full bg-white/20"
+                  role="progressbar"
+                  aria-label="Hikaye videosu yükleme ilerlemesi"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={storyUploadStage === "preparing" ? undefined : storyUploadProgress}
+                >
+                  <div
+                    className={`h-full rounded-full bg-violet-300 ${storyUploadStage === "preparing" ? "animate-pulse" : "transition-[width] duration-150"}`}
+                    style={{ width: storyUploadStage === "preparing" ? "35%" : `${storyUploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="relative min-h-0 flex-1 overflow-hidden">
               {mediaPreview ? (

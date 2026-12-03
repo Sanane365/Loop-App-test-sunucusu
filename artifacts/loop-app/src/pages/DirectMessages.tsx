@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useParams, useLocation, Link } from "wouter";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -604,6 +604,15 @@ export default function DirectMessages() {
   const [showCompanionPicker, setShowCompanionPicker] = useState(false);
   const [showGamePanel,       setShowGamePanel]       = useState(false);
   const initialXoxGameId = Number(new URLSearchParams(window.location.search).get("xoxGameId")) || null;
+  const gamePanelMe = useMemo(
+    () => me ? { id: me.id, displayName: me.displayName, avatarUrl: me.avatarUrl ?? null } : null,
+    [me?.id, me?.displayName, me?.avatarUrl],
+  );
+  const gamePanelOther = useMemo(
+    () => otherUser ? { id: otherUser.id, displayName: otherUser.displayName, avatarUrl: otherUser.avatarUrl ?? null } : null,
+    [otherUser?.id, otherUser?.displayName, otherUser?.avatarUrl],
+  );
+  const closeGamePanel = useCallback(() => setShowGamePanel(false), []);
   useEffect(() => {
     if (initialXoxGameId) setShowGamePanel(true);
   }, [initialXoxGameId]);
@@ -764,9 +773,11 @@ export default function DirectMessages() {
   const [userSearchError, setUserSearchError] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const isAtBottomRef = useRef(true);
-  const prevMsgCountRef = useRef(0);
+  const lastDmMessageIdRef = useRef<number | null>(null);
+  const [animatedDmMessageId, setAnimatedDmMessageId] = useState<number | null>(null);
   const isAtGroupBottomRef = useRef(true);
-  const prevGroupMsgCountRef = useRef(0);
+  const lastGroupMessageIdRef = useRef<number | null>(null);
+  const [animatedGroupMessageId, setAnimatedGroupMessageId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -1428,7 +1439,14 @@ export default function DirectMessages() {
   const fetchGroupMessages = async (gid: number) => {
     try {
       const res = await fetch(`/api/dm/groups/${gid}/messages`, { cache: "no-store" });
-      if (res.ok) setGroupMessages(await res.json());
+      if (res.ok) {
+        const data = await res.json();
+        setGroupMessages(current => {
+          const unchanged = current.length === data.length && current.every((message, index) =>
+            JSON.stringify(message) === JSON.stringify(data[index]));
+          return unchanged ? current : data;
+        });
+      }
     } catch { /* silent */ }
   };
 
@@ -1549,24 +1567,59 @@ export default function DirectMessages() {
       setMessages([]);
       setOtherUser(null);
       setDmNames({ mine: "", theirs: "" });
+      let requestInFlight = false;
+      let lastRefreshAt = 0;
+      const refreshMessages = () => {
+        if (requestInFlight) return;
+        requestInFlight = true;
+        void fetchMessages(uid)
+          .catch(error => console.error("Failed to refresh direct messages", error))
+          .finally(() => {
+            requestInFlight = false;
+            lastRefreshAt = Date.now();
+          });
+      };
+      const eventSource = new EventSource("/api/dm/events", { withCredentials: true });
+      eventSource.onopen = refreshMessages;
+      eventSource.onmessage = event => {
+        try {
+          const payload = JSON.parse(event.data) as { type?: string; message?: DmMessage };
+          const message = payload.message;
+          if (activeDmUserIdRef.current !== uid || payload.type !== "message" || !message || (message.senderId !== uid && message.receiverId !== uid)) return;
+          setMessages(current => current.some(item => item.id === message.id) ? current : [...current, message]);
+        } catch (error) {
+          console.error("Failed to process direct message event", error);
+        }
+      };
+      eventSource.onerror = () => {
+        if (eventSource.readyState !== EventSource.OPEN) refreshMessages();
+      };
+      lastDmMessageIdRef.current = null;
+      isAtBottomRef.current = true;
+      setAnimatedDmMessageId(null);
       setDmStreak(null);
       setDmStreakError(null);
       setDmStreakOpen(false);
       setDmBanWarning(null);
       setDmAccessMessage(null);
       setDmRequestPending(false);
-      fetchMessages(uid);
+      refreshMessages();
       void fetchOtherUser(uid).catch(error => console.error("Failed to load direct-message user", error));
       void fetchDmRequestStatus(uid);
       fetchDmNames(uid);
       void fetchDmStreak(uid);
-      const interval = setInterval(() => fetchMessages(uid), 3000);
+      const interval = window.setInterval(() => {
+        if (eventSource.readyState !== EventSource.OPEN || Date.now() - lastRefreshAt >= 15000) {
+          refreshMessages();
+        }
+      }, 5000);
       const requestStatusInterval = setInterval(() => void fetchDmRequestStatus(uid), 5000);
       const streakInterval = setInterval(() => void fetchDmStreak(uid), 30000);
       return () => {
         clearInterval(interval);
         clearInterval(requestStatusInterval);
         clearInterval(streakInterval);
+        eventSource.close();
       };
     }
     return undefined;
@@ -1601,36 +1654,70 @@ export default function DirectMessages() {
   useEffect(() => {
     if (groupId) {
       const gid = parseInt(groupId);
-      fetchGroupMessages(gid);
-      const interval = setInterval(() => fetchGroupMessages(gid), 3000);
+      let requestInFlight = false;
+      const refreshGroupMessages = () => {
+        if (requestInFlight) return;
+        requestInFlight = true;
+        void fetchGroupMessages(gid)
+          .catch(error => console.error("Failed to refresh group messages", error))
+          .finally(() => { requestInFlight = false; });
+      };
+      lastGroupMessageIdRef.current = null;
+      isAtGroupBottomRef.current = true;
+      setAnimatedGroupMessageId(null);
+      setGroupMessages([]);
+      refreshGroupMessages();
+      const interval = window.setInterval(refreshGroupMessages, 1000);
       return () => clearInterval(interval);
     }
     return undefined;
   }, [groupId]);
 
-  // DM: scroll to bottom only when user is already there OR new messages arrived
+  // Keep the initial load instant; slide in only newly appended messages.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const newCount = messages.length;
-    const wasAtBottom = isAtBottomRef.current;
-    const hasNewMessages = newCount > prevMsgCountRef.current;
-    prevMsgCountRef.current = newCount;
-    if (wasAtBottom || hasNewMessages) {
-      el.scrollTop = el.scrollHeight;
+    const latestMessage = messages[messages.length - 1];
+    if (!latestMessage) {
+      lastDmMessageIdRef.current = null;
+      return;
+    }
+
+    if (lastDmMessageIdRef.current === null) {
+      lastDmMessageIdRef.current = latestMessage.id;
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+      return;
+    }
+
+    if (lastDmMessageIdRef.current === latestMessage.id) return;
+    lastDmMessageIdRef.current = latestMessage.id;
+    setAnimatedDmMessageId(latestMessage.id);
+    if (isAtBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [messages]);
 
-  // Group: same logic
+  // Group messages use the same near-bottom behavior as direct messages.
   useEffect(() => {
     const el = groupScrollRef.current;
     if (!el) return;
-    const newCount = groupMessages.length;
-    const wasAtBottom = isAtGroupBottomRef.current;
-    const hasNewMessages = newCount > prevGroupMsgCountRef.current;
-    prevGroupMsgCountRef.current = newCount;
-    if (wasAtBottom || hasNewMessages) {
-      el.scrollTop = el.scrollHeight;
+    const latestMessage = groupMessages[groupMessages.length - 1];
+    if (!latestMessage) {
+      lastGroupMessageIdRef.current = null;
+      return;
+    }
+
+    if (lastGroupMessageIdRef.current === null) {
+      lastGroupMessageIdRef.current = latestMessage.id;
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+      return;
+    }
+
+    if (lastGroupMessageIdRef.current === latestMessage.id) return;
+    lastGroupMessageIdRef.current = latestMessage.id;
+    setAnimatedGroupMessageId(latestMessage.id);
+    if (isAtGroupBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [groupMessages]);
 
@@ -2301,7 +2388,10 @@ export default function DirectMessages() {
                 ? msg.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100)
                 : msg.mediaUrl ? "Medya" : "";
               return (
-                <div key={msg.id} className="relative">
+                <div
+                  key={msg.id}
+                  className={`relative ${animatedGroupMessageId === msg.id ? (isMe ? "chat-message-enter-sent" : "chat-message-enter-received") : ""}`}
+                >
                   <div className="absolute left-2 top-1/2 -translate-y-1/2 z-0 pointer-events-none"
                     style={{ opacity: swipingMsgId === msg.id ? Math.min(swipeOffset / 48, 1) : 0, transition: swipingMsgId === msg.id ? "none" : "opacity 0.15s" }}>
                     <div className={`w-8 h-8 rounded-full flex items-center justify-center ${swipeOffset >= 48 && swipingMsgId === msg.id ? "bg-primary/20" : "bg-muted"}`}>
@@ -2324,7 +2414,7 @@ export default function DirectMessages() {
                       </Avatar>
                     ) : <div className="w-8" />}
                   </div>
-                  <div className={`dm-message-card relative flex flex-col max-w-[68%] ${isMe ? "items-end" : "items-start"}`} onDoubleClick={() => void toggleGroupLike(msg.id)}>
+                  <div className={`dm-message-card relative flex min-w-0 max-w-[68%] flex-col ${isMe ? "items-end" : "items-start"}`} onDoubleClick={() => void toggleGroupLike(msg.id)}>
                     {!isMe && isLastInRun && (
                       <span className="text-[10px] text-muted-foreground font-medium mb-0.5 ml-1">
                         <UserNameWithDecorations user={msg.sender} />
@@ -2375,7 +2465,7 @@ export default function DirectMessages() {
                       })()
                     ) : msg.content ? (
                       <div
-                        className={`px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${
+                        className={`min-w-0 max-w-full px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${
                           isMe
                             ? "bg-[#EAE4FF] dark:bg-violet-900/40 text-foreground"
                             : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"
@@ -2392,7 +2482,7 @@ export default function DirectMessages() {
                             const ci = header.indexOf(":");
                             const refName = ci !== -1 ? header.slice(0, ci) : header;
                             const refSnippet = ci !== -1 ? header.slice(ci + 1) : "";
-                            return (<><div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm overflow-hidden max-w-full ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-none truncate">{refName}</p><p className="text-[10px] text-muted-foreground leading-snug mt-0.5 overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{refSnippet}</p></div>{actual}</>);
+                            return (<><div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-none truncate">{refName}</p><p className="mt-0.5 min-w-0 overflow-hidden text-[10px] leading-snug text-muted-foreground" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p></div>{actual}</>);
                           }
                           return c;
                         })()}
@@ -2797,7 +2887,10 @@ export default function DirectMessages() {
                       ? msg.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100)
                       : msg.mediaUrl ? "Medya" : msg.voiceUrl ? "Sesli mesaj" : "";
                     return (
-                      <div key={msg.id} className="relative">
+                      <div
+                        key={msg.id}
+                        className={`relative ${animatedDmMessageId === msg.id ? (isMe ? "chat-message-enter-sent" : "chat-message-enter-received") : ""}`}
+                      >
                         {/* Reply icon (fixed, revealed behind sliding row) */}
                         <div className="absolute left-2 top-1/2 -translate-y-1/2 z-0 pointer-events-none"
                           style={{ opacity: swipingMsgId === msg.id ? Math.min(swipeOffset / 48, 1) : 0, transition: swipingMsgId === msg.id ? "none" : "opacity 0.15s" }}>
@@ -2839,7 +2932,7 @@ export default function DirectMessages() {
 
                           {/* Balon + saat-tik altında */}
                           <div
-                            className={`dm-message-card flex flex-col max-w-[68%] ${isMe ? "items-end" : "items-start"} relative`}
+                            className={`dm-message-card relative flex min-w-0 max-w-[68%] flex-col ${isMe ? "items-end" : "items-start"}`}
                             onDoubleClick={() => void toggleDmLike(msg.id)}
                             onContextMenu={(e) => { e.preventDefault(); setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY }); }}
                             onTouchStart={(e) => {
@@ -3117,7 +3210,7 @@ export default function DirectMessages() {
 
                               return (
                                 <div
-                                  className={`px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${isMe ? "text-foreground" : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`}
+                                  className={`min-w-0 max-w-full px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${isMe ? "text-foreground" : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`}
                                   style={{ borderRadius: "18px", overflowWrap: "anywhere", ...(isMe ? { background: getBubbleBg() } : {}) }}
                                 >
                                   {(() => {
@@ -3130,7 +3223,7 @@ export default function DirectMessages() {
                                       const ci = header.indexOf(":");
                                       const refName = ci !== -1 ? header.slice(0, ci) : header;
                                       const refSnippet = ci !== -1 ? header.slice(ci + 1) : "";
-                                      return (<><div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-tight">{refName}</p><p className="text-[10px] text-muted-foreground truncate leading-tight">{refSnippet}</p></div>{actual}</>);
+                                      return (<><div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-tight truncate">{refName}</p><p className="min-w-0 text-[10px] leading-tight text-muted-foreground overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p></div>{actual}</>);
                                     }
                                     return c;
                                   })()}
@@ -3442,12 +3535,13 @@ export default function DirectMessages() {
         </div>
 
         {/* ── Oyun Paneli ─────────────────────────────────────────────── */}
-        {me && (
+        {gamePanelMe && (
           <GamePanel
             isOpen={showGamePanel}
-            onClose={() => setShowGamePanel(false)}
-            me={{ id: me.id, displayName: me.displayName, avatarUrl: me.avatarUrl ?? null }}
-            other={otherUser ? { id: otherUser.id, displayName: otherUser.displayName, avatarUrl: otherUser.avatarUrl ?? null } : null}
+            onClose={closeGamePanel}
+            scoreScope="dm"
+            me={gamePanelMe}
+            other={gamePanelOther}
             initialGameId={initialXoxGameId}
           />
         )}

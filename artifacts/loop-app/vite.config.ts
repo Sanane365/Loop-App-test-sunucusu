@@ -15,7 +15,7 @@ const basePath = process.env.BASE_PATH ?? "/";
 
 const certPath = path.resolve(import.meta.dirname, "..", "..", "certs", "loop-lan.crt");
 const keyPath = path.resolve(import.meta.dirname, "..", "..", "certs", "loop-lan.key");
-const httpsConfig = fs.existsSync(certPath) && fs.existsSync(keyPath)
+const httpsConfig = process.env.LOOP_HTTPS !== "false" && fs.existsSync(certPath) && fs.existsSync(keyPath)
   ? {
       cert: fs.readFileSync(certPath, "utf-8"),
       key: fs.readFileSync(keyPath, "utf-8"),
