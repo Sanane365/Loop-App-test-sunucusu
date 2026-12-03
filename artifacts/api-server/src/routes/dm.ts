@@ -77,6 +77,7 @@ async function loadMessageLikeData(type: "dm" | "group", messageIds: number[], u
   if (messageIds.length === 0) return result;
 
   await ensureMessageLikesTable();
+  const messageIdParameters = sql.join(messageIds.map(messageId => sql`${messageId}`), sql`, `);
   const rows = await db.execute(sql`
     SELECT
       message_id AS "messageId",
@@ -85,7 +86,7 @@ async function loadMessageLikeData(type: "dm" | "group", messageIds: number[], u
       (array_agg(emoji ORDER BY created_at DESC))[1] AS "reactionEmoji",
       (array_agg(emoji ORDER BY created_at DESC) FILTER (WHERE user_id = ${userId}))[1] AS "likedEmoji"
     FROM message_likes
-    WHERE message_type = ${type} AND message_id = ANY(${messageIds}::int[])
+    WHERE message_type = ${type} AND message_id IN (${messageIdParameters})
     GROUP BY message_id
   `);
   for (const row of rows.rows) {
