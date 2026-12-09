@@ -35,6 +35,15 @@ interface ActiveUser {
   lastSeenAt: string | null;
 }
 
+function isActiveUser(value: unknown): value is ActiveUser {
+  return typeof value === "object" && value !== null &&
+    "id" in value && typeof value.id === "number" &&
+    "username" in value && typeof value.username === "string" &&
+    "displayName" in value && typeof value.displayName === "string" &&
+    "avatarUrl" in value && (typeof value.avatarUrl === "string" || value.avatarUrl === null) &&
+    "lastSeenAt" in value && (typeof value.lastSeenAt === "string" || value.lastSeenAt === null);
+}
+
 interface MentionUser {
   id: number;
   username: string;
@@ -206,6 +215,8 @@ export default function Chat() {
 
   // Active users panel
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]);
+  const [activeUsersStatus, setActiveUsersStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const activeUsersRequestRef = useRef<AbortController | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
 
   // @mention state
@@ -365,15 +376,41 @@ export default function Chat() {
   }, []);
 
   const fetchActiveUsers = useCallback(async () => {
-    const res = await fetch("/api/chat/active-users");
-    if (res.ok) setActiveUsers(await res.json());
+    activeUsersRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeUsersRequestRef.current = controller;
+
+    try {
+      const response = await fetch("/api/chat/active-users", {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Active users request failed (${response.status})`);
+      const users: unknown = await response.json();
+      if (!Array.isArray(users) || !users.every(isActiveUser)) {
+        throw new Error("Active users response was invalid");
+      }
+
+      setActiveUsers(users);
+      setActiveUsersStatus("ready");
+    } catch {
+      if (controller.signal.aborted) return;
+      setActiveUsers([]);
+      setActiveUsersStatus("unavailable");
+    } finally {
+      if (activeUsersRequestRef.current === controller) activeUsersRequestRef.current = null;
+    }
   }, []);
 
   // Auto-refresh active users every 30s
   useEffect(() => {
-    fetchActiveUsers();
-    const t = setInterval(fetchActiveUsers, 30000);
-    return () => clearInterval(t);
+    void fetchActiveUsers();
+    const t = setInterval(() => void fetchActiveUsers(), 30000);
+    return () => {
+      clearInterval(t);
+      activeUsersRequestRef.current?.abort();
+    };
   }, [fetchActiveUsers]);
 
   // Poll typing state every 2s
@@ -814,7 +851,9 @@ export default function Chat() {
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 rounded-full bg-green-500" />
             <span className="font-semibold text-base">Çevrimiçi</span>
-            <span className="text-muted-foreground text-sm font-medium">{activeUsers.length || 87}</span>
+            <span className="text-muted-foreground text-sm font-medium">
+              {activeUsersStatus === "loading" ? "…" : activeUsersStatus === "unavailable" ? "—" : activeUsers.length}
+            </span>
           </div>
           <button onClick={() => setPanelOpen(false)} className="text-muted-foreground hover:text-foreground p-1 rounded-full hover:bg-muted transition-colors">
             <X className="w-5 h-5" />
@@ -823,31 +862,12 @@ export default function Chat() {
 
         {/* User list */}
         <div className="flex-1 overflow-y-auto py-2">
-          {activeUsers.length === 0 ? (
-            /* Placeholder users while loading / empty */
-            [
-              { name: "yosun", status: "Sohbette" },
-              { name: "ceraunopile", status: "Sohbette" },
-              { name: "elifx", status: "Sohbette" },
-              { name: "mert_07", status: "Sohbette" },
-              { name: "zeynep", status: "Sohbette" },
-              { name: "arda", status: "Sohbette" },
-              { name: "berkx", status: "Sohbette" },
-              { name: "defne", status: "Sohbette" },
-            ].map((u, i) => (
-              <div key={i} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/50 transition-colors cursor-default">
-                <div className="relative">
-                  <div className="w-11 h-11 rounded-full bg-muted flex items-center justify-center">
-                    <span className="text-base font-bold text-muted-foreground">{u.name.charAt(0).toUpperCase()}</span>
-                  </div>
-                  <div className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-primary border-2 border-background" />
-                </div>
-                <div>
-                  <p className="font-semibold text-sm">{u.name}</p>
-                  <p className="text-xs text-muted-foreground">{u.status}</p>
-                </div>
-              </div>
-            ))
+          {activeUsersStatus === "loading" ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Çevrimiçi kullanıcılar yükleniyor…</p>
+          ) : activeUsersStatus === "unavailable" ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Bağlantı kurulamadı; çevrimiçi kullanıcılar gösterilemiyor.</p>
+          ) : activeUsers.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Şu anda çevrimiçi kimse yok.</p>
           ) : (
             activeUsers.map(u => (
               <button
@@ -900,7 +920,15 @@ export default function Chat() {
             <h1 className="font-black italic text-xl leading-tight tracking-tight">{selectedChatRoom?.name ?? "Genel Sohbet"}</h1>
             <div className="flex items-center gap-1.5">
               <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-              <span className="text-xs text-muted-foreground font-medium">{selectedChatRoom ? "Sohbet odası" : activeUsers.length > 0 ? `${activeUsers.length} çevrimiçi` : "Yükleniyor..."}</span>
+              <span className="text-xs text-muted-foreground font-medium">
+                {selectedChatRoom
+                  ? "Sohbet odası"
+                  : activeUsersStatus === "loading"
+                    ? "Yükleniyor…"
+                    : activeUsersStatus === "unavailable"
+                      ? "Çevrimiçi bilgisi yok"
+                      : `${activeUsers.length} çevrimiçi`}
+              </span>
             </div>
           </div>
 
