@@ -15,7 +15,7 @@ import {
   ImagePlus, Pencil, MessageCircle, Plus, MapPin, Calendar, Eye, EyeOff,
   CheckCircle2, BadgeCheck, Music2, Heart, Play, ChevronDown,
   LayoutGrid, Clapperboard, Send, Video, X, Briefcase, BookOpen, Star, Bookmark, Repeat2, Lock, ArrowLeft, Frame, MoreVertical, Flag, ShieldOff, Link2, Volume2, VolumeX, Ban, Share2, ShieldCheck, CircleHelp,
-  Users, Sparkles,
+  Users, Sparkles, Search,
 } from "lucide-react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -667,6 +667,7 @@ export default function Profile() {
   // Followers / Following — combined Instagram-style dialog
   const [followDialogOpen, setFollowDialogOpen] = useState(false);
   const [followTab, setFollowTab] = useState<"followers" | "following">("followers");
+  const [followSearch, setFollowSearch] = useState("");
   const [followersList, setFollowersList] = useState<any[]>([]);
   const [followingList, setFollowingList] = useState<any[]>([]);
   const [followListLoading, setFollowListLoading] = useState(false);
@@ -684,8 +685,16 @@ export default function Profile() {
     finally { setFollowListLoading(false); }
   };
 
-  const openFollowers = () => { setFollowTab("followers"); setFollowDialogOpen(true); loadFollowLists(); };
-  const openFollowing = () => { setFollowTab("following"); setFollowDialogOpen(true); loadFollowLists(); };
+  const openFollowers = () => { setFollowTab("followers"); setFollowSearch(""); setFollowDialogOpen(true); loadFollowLists(); };
+  const openFollowing = () => { setFollowTab("following"); setFollowSearch(""); setFollowDialogOpen(true); loadFollowLists(); };
+  const activeFollowList = followTab === "followers" ? followersList : followingList;
+  const normalizedFollowSearch = followSearch.trim().toLocaleLowerCase("tr-TR").replace(/ı/g, "i");
+  const filteredFollowList = activeFollowList.filter((item: any) => {
+    const searchableText = `${item.displayName ?? ""} ${item.username ?? ""}`
+      .toLocaleLowerCase("tr-TR")
+      .replace(/ı/g, "i");
+    return searchableText.includes(normalizedFollowSearch);
+  });
 
   const handleUnfollow = async (userId: number) => {
     try {
@@ -2371,7 +2380,7 @@ export default function Profile() {
           {/* Header */}
           <div className="flex items-center h-14 px-2 border-b border-border flex-shrink-0">
             <button
-              onClick={() => { setFollowDialogOpen(false); setFollowersList([]); setFollowingList([]); }}
+              onClick={() => { setFollowDialogOpen(false); setFollowSearch(""); setFollowersList([]); setFollowingList([]); }}
               className="p-2.5 rounded-full hover:bg-muted transition-colors"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -2400,6 +2409,20 @@ export default function Profile() {
             </button>
           </div>
 
+          <div className="border-b border-border px-4 py-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                aria-label={followTab === "followers" ? "Takipçilerde ara" : "Takip edilenlerde ara"}
+                placeholder="Ad veya kullanıcı adıyla ara..."
+                value={followSearch}
+                onChange={event => setFollowSearch(event.target.value)}
+                className="pl-9"
+              />
+            </div>
+          </div>
+
           {/* Liste */}
           <div className="overflow-y-auto flex-1">
             {followListLoading ? (
@@ -2415,13 +2438,17 @@ export default function Profile() {
                   </div>
                 ))}
               </div>
-            ) : (followTab === "followers" ? followersList : followingList).length === 0 ? (
+            ) : activeFollowList.length === 0 ? (
               <p className="text-center text-muted-foreground py-16 text-sm">
                 {followTab === "followers" ? "Henüz takipçi yok" : "Henüz kimse takip edilmiyor"}
               </p>
+            ) : filteredFollowList.length === 0 ? (
+              <p className="text-center text-muted-foreground py-16 text-sm">
+                Aramanızla eşleşen kullanıcı bulunamadı.
+              </p>
             ) : (
               <div className="divide-y divide-border">
-                {(followTab === "followers" ? followersList : followingList).map((u: any) => (
+                {filteredFollowList.map((u: any) => (
                   <div key={u.id} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/30 transition-colors">
                     {/* Avatar */}
                     <Link href={`/profile/${u.id}`} onClick={() => setFollowDialogOpen(false)} className="flex-shrink-0">
