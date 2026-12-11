@@ -11,6 +11,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "@/lib/auth";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
+import { ExpandableText } from "@/components/shared/ExpandableText";
 import { getStoredVideoMuted, storeVideoMuted } from "@/lib/video-preferences";
 import { revealVideoAfterFrame } from "@/lib/video-visibility";
 import { getListStoriesQueryKey } from "@workspace/api-client-react";
@@ -560,9 +561,12 @@ function CommentBottomSheet({
                           </span>
                         </div>
                         {comment.content && (
-                          <p className={`text-foreground leading-[1.45] break-words whitespace-pre-wrap ${isReply ? "text-[13px]" : "text-[14px]"}`}>
-                            {comment.content}
-                          </p>
+                          <ExpandableText
+                            text={comment.content}
+                            limit={isReply ? 160 : 200}
+                            className={`text-foreground leading-[1.45] break-words whitespace-pre-wrap ${isReply ? "text-[13px]" : "text-[14px]"}`}
+                            buttonClassName="mt-1 text-[11px] font-semibold text-primary hover:underline"
+                          />
                         )}
                         {comment.mediaUrl && (
                           <img
@@ -1193,7 +1197,6 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
   const [viewCount, setViewCount] = useState((post as PostWithPoll & { viewCount?: number }).viewCount ?? 0);
   const [isCommentsOpen, setIsCommentsOpen] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
-  const [isBookExpanded, setIsBookExpanded] = useState(false);
   const viewRecordedRef = useRef(false);
   const onViewRecordedRef = useRef(onViewRecorded);
   const isVideoPost = /video/i.test(String(post.mediaType ?? "")) || /\.(mp4|webm|mov|m4v|avi)(?:\?|$)/i.test(String(post.mediaUrl ?? ""));
@@ -1333,9 +1336,6 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
 
   if (post.postType === "book") {
     const book = readBookContent(post.content || "");
-    const bookTextLimit = 280;
-    const hasMoreBookText = book.text.length > bookTextLimit;
-    const visibleBookText = isBookExpanded ? book.text : book.text.slice(0, bookTextLimit);
     return (
       <>
         <article onDoubleClick={handleDoubleTap} className="post-effect-card mx-4 mb-4 overflow-hidden rounded-2xl border border-amber-200/70 bg-gradient-to-br from-amber-50 via-white to-orange-50 shadow-sm">
@@ -1357,7 +1357,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
               <div className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.18em] text-amber-700/70"><BookOpen className="h-3.5 w-3.5" /> Kitap paylaşımı</div>
               <p className="line-clamp-3 whitespace-pre-wrap break-words text-base font-semibold leading-6 text-slate-900 sm:text-lg">{book.title}</p>
               <p className="mt-2 text-xs font-medium text-amber-800/75">{book.author}</p>
-              {book.text && <div className="mt-4"><p className="whitespace-pre-wrap break-words text-sm font-normal leading-6 text-slate-600">{visibleBookText}{hasMoreBookText && !isBookExpanded ? "..." : ""}</p>{hasMoreBookText && <button type="button" onClick={() => setIsBookExpanded(value => !value)} className="mt-2 text-xs font-semibold text-amber-800 underline-offset-2 hover:underline">{isBookExpanded ? "Kısalt" : "Devamını oku"}</button>}</div>}
+              {book.text && <div className="mt-4"><ExpandableText text={book.text} className="whitespace-pre-wrap break-words text-sm font-normal leading-6 text-slate-600" buttonClassName="mt-2 text-xs font-semibold text-amber-800 underline-offset-2 hover:underline" /></div>}
             </div>
             <div className="clear-both" aria-hidden="true" />
           </div>
@@ -1391,7 +1391,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
             {post.mediaUrl ? post.mediaType === "video" ? <TrailerMedia src={post.mediaUrl} title={`${trailerTitle} fragmanı`} /> : <img src={post.mediaUrl} alt={`${trailerTitle} fragmanı`} className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-slate-500"><Film className="h-10 w-10" /></div>}
             <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-sky-200"><Film className="h-3.5 w-3.5" /> Fragman</div>
           </div>
-          <div className="px-4 pb-3 pt-4 sm:px-5"><p className="whitespace-pre-wrap break-words text-sm font-normal leading-6 text-slate-200">{trailerTitle}</p></div>
+          <div className="px-4 pb-3 pt-4 sm:px-5"><ExpandableText text={trailerTitle} limit={220} className="whitespace-pre-wrap break-words text-sm font-normal leading-6 text-slate-200" buttonClassName="mt-1 text-xs font-semibold text-sky-300 hover:underline" /></div>
           <div className="flex items-center justify-between border-t border-white/10 px-4 py-2.5 text-slate-400 sm:px-5">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-400 ${isLiked ? "text-rose-400" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
             <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-white ${post.commentsDisabled ? "cursor-not-allowed text-slate-600" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
@@ -1430,7 +1430,12 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
             <div className={`absolute inset-y-0 left-0 w-1 ${column.style.tone === "ink" ? "bg-gradient-to-b from-[#b8862f] to-[#ead18d]" : accentClass}`} />
             <div className="px-6 py-8 sm:px-10 sm:py-10">
               <div className="mb-6 flex items-end justify-between gap-4"><span className="font-serif text-4xl leading-none text-[#c9a455]">“</span><span className="text-[10px] font-medium uppercase tracking-[0.2em] text-[#a58449]">Kişisel not</span></div>
-              <p className={`whitespace-pre-wrap break-words font-serif text-[16px] leading-8 ${toneClass} ${weightClass} ${column.style.italic ? "italic" : ""} ${column.style.highlighted ? "rounded-md bg-amber-100/80 px-2 py-1" : ""}`}>{column.text}</p>
+              <ExpandableText
+                text={column.text}
+                limit={360}
+                className={`whitespace-pre-wrap break-words font-serif text-[16px] leading-8 ${toneClass} ${weightClass} ${column.style.italic ? "italic" : ""} ${column.style.highlighted ? "rounded-md bg-amber-100/80 px-2 py-1" : ""}`}
+                buttonClassName={`mt-2 text-xs font-semibold ${toneClass} underline`}
+              />
               <div className="mt-7 flex items-center gap-3"><div className={`h-1 w-8 rounded-full ${accentClass}`} /><UserNameWithDecorations user={post.user} fallback="Yazar" className="text-[10px] uppercase tracking-[0.18em] text-slate-400" /></div>
             </div>
           </div>
@@ -1462,7 +1467,12 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           </div>
           <div className="px-6 py-7 sm:px-9 sm:py-8">
             <div className="mb-4 flex items-center gap-3"><span className="h-px w-8 bg-teal-400" /><span className="font-serif text-sm italic text-teal-700">Kısa bir an</span><span className="h-px flex-1 bg-teal-100" /></div>
-            <p className="whitespace-pre-wrap break-words font-serif text-[17px] font-normal leading-8 text-slate-800">{postText}</p>
+            <ExpandableText
+              text={postText}
+              limit={280}
+              className="whitespace-pre-wrap break-words font-serif text-[17px] font-normal leading-8 text-slate-800"
+              buttonClassName="mt-2 text-xs font-semibold text-teal-700 underline"
+            />
           </div>
           <div className="flex items-center justify-between border-t border-teal-100/80 bg-white/45 px-5 py-3 text-slate-500 sm:px-6">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-500 ${isLiked ? "text-rose-500" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
@@ -1514,7 +1524,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
 
           {(postText || tags.length > 0) && (
             <div className="px-4 pb-3 pt-4 sm:px-5">
-              {postText && <p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground">{renderTextWithHashtags(postText)}</p>}
+              {postText && <ExpandableText text={postText} className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground" renderText={renderTextWithHashtags} />}
               {tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{tags.map(tag => <span key={tag} className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">#{tag}</span>)}</div>}
             </div>
           )}
@@ -1638,7 +1648,12 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           {/* Bottom overlay: text, hashtags, music */}
           <div className="absolute bottom-0 left-0 right-14 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent">
             {postText && (
-              <p className="text-white text-sm font-medium mb-1.5 line-clamp-2">{postText}</p>
+              <ExpandableText
+                text={postText}
+                limit={180}
+                className="text-white text-sm font-medium mb-1.5"
+                buttonClassName="text-xs font-semibold text-white underline"
+              />
             )}
             {tags.length > 0 && (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
@@ -1727,9 +1742,11 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
             <OwnerPostMenu post={post} />
           </div>
 
-          <div className="text-sm leading-6 whitespace-pre-wrap break-words text-foreground">
-            {renderTextWithHashtags(post.content || "")}
-          </div>
+          <ExpandableText
+            text={post.content || ""}
+            className="text-sm leading-6 whitespace-pre-wrap break-words text-foreground"
+            renderText={renderTextWithHashtags}
+          />
         </div>
 
         {post.postType === "poll" && post.pollOptions && post.pollOptions.length > 0 && (() => {

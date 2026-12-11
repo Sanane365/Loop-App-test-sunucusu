@@ -25,6 +25,7 @@ import { formatDistanceToNow } from "date-fns";
 import { tr } from "date-fns/locale";
 import { NormalizedFrame } from "@/components/shared/NormalizedFrame";
 import { PostCard } from "@/components/shared/PostCard";
+import { ExpandableText } from "@/components/shared/ExpandableText";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
 import { ChromaKeyAnimation } from "@/components/live/ChromaKeyAnimation";
 import { Country, State } from "country-state-city";
@@ -1920,7 +1921,11 @@ export default function Profile() {
             <div className="flex-1 min-w-0">
               <p className="text-sm font-bold text-primary mb-1.5">Biyografi</p>
               {profile.bio ? (
-                <p className="text-sm text-foreground/80 leading-relaxed whitespace-pre-wrap">{profile.bio}</p>
+                <ExpandableText
+                  text={profile.bio}
+                  limit={220}
+                  className="text-sm text-foreground/80 leading-relaxed whitespace-pre-wrap break-words"
+                />
               ) : (
                 <p className="text-sm text-muted-foreground italic">Henüz biyografi eklenmemiş...</p>
               )}
