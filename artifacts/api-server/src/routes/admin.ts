@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { usersTable, bansTable, chatMessagesTable } from "@workspace/db";
-import { eq, ilike, and, sql } from "drizzle-orm";
+import { eq, ilike, and, or, sql } from "drizzle-orm";
 import { requireAuth, isPrivilegedUser } from "../lib/auth";
 import { createModerationReport, moderationSchemaReady } from "../lib/moderation";
 import { getModiSettings, modiSchemaReady, startModiTestPoll, updateModiSettings } from "../lib/modiModeration";
@@ -560,7 +560,10 @@ router.get("/users", requireAuth, requireAdmin, async (req, res) => {
     let query = db.select().from(usersTable).$dynamic();
 
     if (q) {
-      query = query.where(ilike(usersTable.username, `%${q}%`));
+      query = query.where(or(
+        ilike(usersTable.username, `%${q}%`),
+        ilike(usersTable.displayName, `%${q}%`),
+      ));
     }
     if (role && role !== "all") {
       query = query.where(eq(usersTable.role, role));

@@ -170,6 +170,11 @@ export default function Admin() {
   const [modiCommandSaving, setModiCommandSaving] = useState(false);
   const [banSearch, setBanSearch] = useState("");
   const [search, setSearch] = useState("");
+  const [decorationUserSearch, setDecorationUserSearch] = useState("");
+  const [decorationSearchResults, setDecorationSearchResults] = useState<AdminUser[]>([]);
+  const [decorationSearchLoading, setDecorationSearchLoading] = useState(false);
+  const [decorationSearchError, setDecorationSearchError] = useState("");
+  const [decorationSelectedUser, setDecorationSelectedUser] = useState<AdminUser | null>(null);
   // Kutucuklara tıklandığında role göre filtreleme yapmak için:
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string | null>(
     null,
@@ -188,19 +193,33 @@ export default function Admin() {
   const [selectedFrameAsset, setSelectedFrameAsset] = useState("");
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarSaving, setAvatarSaving] = useState(false);
+  const findDecorationUser = (id: string) =>
+    (String(decorationSelectedUser?.id) === id ? decorationSelectedUser : null) ??
+    decorationSearchResults.find(item => String(item.id) === id) ??
+    users.find(item => String(item.id) === id);
   const loadDecorationAssets = async () => { const response = await fetch("/api/admin/decoration-assets", { cache: "no-store" }); if (!response.ok) { toast({ title: "Rozet listesi yüklenemedi", variant: "destructive" }); return; } setDecorationAssets(await response.json()); };
   const uploadDecorationAsset = async () => { if (!assetFile || !assetName.trim()) return; const form = new FormData(); form.append("image", assetFile); form.append("name", assetName); form.append("kind", assetKind); const response = await fetch("/api/admin/decoration-assets", { method: "POST", body: form }); if (response.ok) { setAssetName(""); setAssetFile(null); await loadDecorationAssets(); toast({ title: "Asset taslak olarak yüklendi", duration: 1400 }); } else toast({ title: "Asset yüklenemedi", variant: "destructive" }); };
   const toggleDecorationAsset = async (kind: "badge" | "frame" | "emblem", id: number, action: "publish" | "delete") => { const response = await fetch(`/api/admin/decoration-assets/${kind}/${id}${action === "publish" ? "/publish" : ""}`, { method: action === "publish" ? "PATCH" : "DELETE" }); if (!response.ok) { toast({ title: action === "publish" ? "Yayınlama başarısız" : "Silme başarısız", variant: "destructive" }); return; } await loadDecorationAssets(); };
   const updateDecorations = async (userId: number, data: { badge?: string; badgeLabel?: string; avatarFrame?: string; badgeAssetId?: number | null; emblemAssetId?: number | null; avatarFrameAssetId?: number | null }) => {
     const response = await fetch(`/api/admin/users/${userId}/decorations`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-    if (response.ok) { setUsers(current => current.map(item => item.id === userId ? { ...item, ...data, badge: data.badge === "none" ? null : (data.badge ?? item.badge), avatarFrame: data.avatarFrame === "none" ? null : (data.avatarFrame ?? item.avatarFrame) } : item)); toast({ title: "Profil süslemeleri kaydedildi", duration: 1200 }); return true; }
+    if (response.ok) {
+      const updateUser = (item: AdminUser) => item.id === userId
+        ? { ...item, ...data, badge: data.badge === "none" ? null : (data.badge ?? item.badge), avatarFrame: data.avatarFrame === "none" ? null : (data.avatarFrame ?? item.avatarFrame) }
+        : item;
+      setUsers(current => current.map(updateUser));
+      setDecorationSearchResults(current => current.map(updateUser));
+      setDecorationSelectedUser(current => current?.id === userId ? updateUser(current) : current);
+      toast({ title: "Profil süslemeleri kaydedildi", duration: 1200 });
+      return true;
+    }
     const error = await response.json().catch(() => null) as { error?: string } | null;
     toast({ title: error?.error || "Profil süslemeleri kaydedilemedi", variant: "destructive" });
     return false;
   };
   const selectDecorationUser = (value: string) => {
     setDecorationUserId(value);
-    const selected = users.find(item => String(item.id) === value);
+    const selected = findDecorationUser(value);
+    setDecorationSelectedUser(selected ?? null);
     setDecorationBadge(selected?.badge ?? "none");
     setDecorationBadgeLabel(selected?.badgeLabel ?? "");
     setDecorationFrame(selected?.avatarFrame ?? "none");
@@ -225,7 +244,10 @@ export default function Admin() {
       const response = await fetch(`/api/admin/users/${decorationUserId}/avatar`, { method: "POST", body: form });
       if (!response.ok) throw new Error();
       const updated = await response.json() as { avatarUrl: string };
-      setUsers(current => current.map(item => item.id === Number(decorationUserId) ? { ...item, avatarUrl: updated.avatarUrl } : item));
+      const updateUser = (item: AdminUser) => item.id === Number(decorationUserId) ? { ...item, avatarUrl: updated.avatarUrl } : item;
+      setUsers(current => current.map(updateUser));
+      setDecorationSearchResults(current => current.map(updateUser));
+      setDecorationSelectedUser(current => current?.id === Number(decorationUserId) ? updateUser(current) : current);
       setAvatarFile(null);
       toast({ title: "Profil fotoğrafı kaydedildi", duration: 1400 });
     } catch {
@@ -1125,6 +1147,37 @@ export default function Admin() {
     if (res.ok) setUsers(await res.json());
   };
 
+  useEffect(() => {
+    const query = decorationUserSearch.trim();
+    if (!query) {
+      setDecorationSearchResults([]);
+      setDecorationSearchLoading(false);
+      setDecorationSearchError("");
+      return;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      setDecorationSearchLoading(true);
+      setDecorationSearchError("");
+      try {
+        const response = await fetch(`/api/admin/users?q=${encodeURIComponent(query)}`, { cache: "no-store" });
+        if (!response.ok) throw new Error("Kullanıcı araması yapılamadı.");
+        const results = await response.json() as AdminUser[];
+        if (active) setDecorationSearchResults(results);
+      } catch (error) {
+        if (active) setDecorationSearchError(error instanceof Error ? error.message : "Kullanıcı araması yapılamadı.");
+      } finally {
+        if (active) setDecorationSearchLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [decorationUserSearch]);
+
   const fetchBranding = async () => {
     const [logoResponse, watermarkResponse] = await Promise.all([
       fetch("/api/admin/branding/logo", { cache: "no-store" }),
@@ -1802,14 +1855,38 @@ export default function Admin() {
               <div className="grid gap-2 md:grid-cols-2">
                 {(["badges", "emblems", "frames"] as const).map(kind => <div key={kind} className="space-y-2 rounded-xl border border-border bg-card p-3"><p className="text-xs font-bold">{kind === "badges" ? "Yüklenen rozetler" : kind === "emblems" ? "Yüklenen amblemler" : "Yüklenen tik çerçeveleri"}</p>{decorationAssets[kind].map(asset => <div key={asset.id} className="flex items-center gap-2"><img src={asset.imageUrl} alt={asset.name} className="h-8 w-8 object-contain" /><span className="min-w-0 flex-1 truncate text-xs">{asset.name}</span><Badge variant={asset.published ? "default" : "secondary"}>{asset.published ? "Yayında" : "Taslak"}</Badge><Button size="sm" variant="outline" onClick={() => void toggleDecorationAsset(kind === "badges" ? "badge" : kind === "emblems" ? "emblem" : "frame", asset.id, "publish")}>{asset.published ? "Taslağa al" : "Yayınla"}</Button><Button size="sm" variant="destructive" onClick={() => void toggleDecorationAsset(kind === "badges" ? "badge" : kind === "emblems" ? "emblem" : "frame", asset.id, "delete")}>Sil</Button></div>)}</div>)}
               </div>
-              <Select value={decorationUserId} onValueChange={selectDecorationUser}><SelectTrigger><SelectValue placeholder="Profil fotoğrafı veya rozet verilecek kullanıcıyı seç" /></SelectTrigger><SelectContent>{users.map(item => <SelectItem key={item.id} value={String(item.id)}>{item.displayName} @{item.username}</SelectItem>)}</SelectContent></Select>
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    aria-label="Süsleme uygulanacak kullanıcıyı ara"
+                    className="pl-8"
+                    placeholder="Görünen ad veya kullanıcı adıyla ara..."
+                    value={decorationUserSearch}
+                    onChange={event => setDecorationUserSearch(event.target.value)}
+                  />
+                </div>
+                <Select value={decorationUserId} onValueChange={selectDecorationUser}>
+                  <SelectTrigger><SelectValue placeholder="Profil fotoğrafı veya rozet verilecek kullanıcıyı seç" /></SelectTrigger>
+                  <SelectContent>
+                    {(decorationUserSearch.trim() ? decorationSearchResults : users).map(item => (
+                      <SelectItem key={item.id} value={String(item.id)}>{item.displayName} @{item.username}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {decorationUserSearch.trim() && (
+                  <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+                    {decorationSearchLoading ? "Kullanıcılar aranıyor..." : decorationSearchError || (decorationSearchResults.length ? `${decorationSearchResults.length} kullanıcı bulundu.` : "Kullanıcı bulunamadı.")}
+                  </p>
+                )}
+              </div>
               {decorationUserId && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-primary/30 bg-primary/[0.03] p-3"><span className="text-xs font-bold text-primary">Profil fotoğrafı</span><Input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={event => setAvatarFile(event.target.files?.[0] ?? null)} className="max-w-xs" /><Button size="sm" disabled={!avatarFile || avatarSaving} onClick={() => void uploadUserAvatar()}><Upload className="mr-1 h-3.5 w-3.5" />{avatarSaving ? "Yükleniyor..." : "Fotoğrafı ata"}</Button></div>}
               {decorationUserId && <div className="mt-4 grid gap-4 md:grid-cols-2">
                 <div className="rounded-xl border border-border bg-card p-4"><p className="mb-3 text-xs font-bold text-violet-600">Rozet & Tik</p><Select value={selectedBadgeAsset || "none"} onValueChange={value => setSelectedBadgeAsset(value === "none" ? "" : value)}><SelectTrigger><SelectValue placeholder="Yayınlanmış rozet seç" /></SelectTrigger><SelectContent><SelectItem value="none">Yok</SelectItem>{decorationAssets.badges.filter(asset => asset.published).map(asset => <SelectItem key={asset.id} value={String(asset.id)}>{asset.name}</SelectItem>)}</SelectContent></Select><Input className="mt-3" value={decorationBadgeLabel} onChange={event => setDecorationBadgeLabel(event.target.value)} placeholder="Görünen adın sonundaki yazı" /></div>
                 <div className="rounded-xl border border-border bg-card p-4"><p className="mb-3 text-xs font-bold text-violet-600">Amblem / Başarı rozeti</p><Select value={selectedEmblemAsset || "none"} onValueChange={value => setSelectedEmblemAsset(value === "none" ? "" : value)}><SelectTrigger><SelectValue placeholder="Yayınlanmış amblem seç" /></SelectTrigger><SelectContent><SelectItem value="none">Yok</SelectItem>{decorationAssets.emblems.filter(asset => asset.published).map(asset => <SelectItem key={asset.id} value={String(asset.id)}>{asset.name}</SelectItem>)}</SelectContent></Select></div>
                 <div className="rounded-xl border border-border bg-card p-4"><p className="mb-3 text-xs font-bold text-violet-600">Tik Çerçevesi</p><Select value={selectedFrameAsset || "none"} onValueChange={value => setSelectedFrameAsset(value === "none" ? "" : value)}><SelectTrigger><SelectValue placeholder="Yayınlanmış çerçeve seç" /></SelectTrigger><SelectContent><SelectItem value="none">Yok</SelectItem>{decorationAssets.frames.filter(asset => asset.published).map(asset => <SelectItem key={asset.id} value={String(asset.id)}>{asset.name}</SelectItem>)}</SelectContent></Select></div>
               </div>}
-              {decorationUserId && <div className="mt-4 flex items-center justify-between rounded-xl border border-dashed border-violet-300 bg-card p-4"><div className="flex items-center gap-3"><div className="relative h-14 w-14 shrink-0"><Avatar className={`h-14 w-14 rounded-full border-4 border-background ${decorationFrame === "violet" ? "ring-4 ring-violet-500" : decorationFrame === "gold" ? "ring-4 ring-amber-400" : decorationFrame === "cyan" ? "ring-4 ring-cyan-400" : decorationFrame === "rose" ? "ring-4 ring-rose-400" : ""}`}><AvatarImage src={users.find(item => String(item.id) === decorationUserId)?.avatarUrl || ""} /><AvatarFallback>{users.find(item => String(item.id) === decorationUserId)?.displayName?.charAt(0) || "?"}</AvatarFallback></Avatar>{selectedFrameAsset && <NormalizedFrame src={decorationAssets.frames.find(asset => String(asset.id) === selectedFrameAsset)?.imageUrl || ""} isReferenceFrame={selectedFrameAsset === "1"} />}</div><div><p className="font-bold">{users.find(item => String(item.id) === decorationUserId)?.displayName}</p><p className="text-xs text-muted-foreground">Test önizlemesi {decorationBadgeLabel && `· ${decorationBadgeLabel}`}</p></div></div><Button disabled={decorationSaving} onClick={() => void publishDecoration()}>{decorationSaving ? "Yayınlanıyor..." : "Yayınla"}</Button></div>}
+              {decorationUserId && <div className="mt-4 flex items-center justify-between rounded-xl border border-dashed border-violet-300 bg-card p-4"><div className="flex items-center gap-3"><div className="relative h-14 w-14 shrink-0"><Avatar className={`h-14 w-14 rounded-full border-4 border-background ${decorationFrame === "violet" ? "ring-4 ring-violet-500" : decorationFrame === "gold" ? "ring-4 ring-amber-400" : decorationFrame === "cyan" ? "ring-4 ring-cyan-400" : decorationFrame === "rose" ? "ring-4 ring-rose-400" : ""}`}><AvatarImage src={findDecorationUser(decorationUserId)?.avatarUrl || ""} /><AvatarFallback>{findDecorationUser(decorationUserId)?.displayName?.charAt(0) || "?"}</AvatarFallback></Avatar>{selectedFrameAsset && <NormalizedFrame src={decorationAssets.frames.find(asset => String(asset.id) === selectedFrameAsset)?.imageUrl || ""} isReferenceFrame={selectedFrameAsset === "1"} />}</div><div><p className="font-bold">{findDecorationUser(decorationUserId)?.displayName}</p><p className="text-xs text-muted-foreground">Test önizlemesi {decorationBadgeLabel && `· ${decorationBadgeLabel}`}</p></div></div><Button disabled={decorationSaving} onClick={() => void publishDecoration()}>{decorationSaving ? "Yayınlanıyor..." : "Yayınla"}</Button></div>}
             </div>
           </TabsContent>
 
