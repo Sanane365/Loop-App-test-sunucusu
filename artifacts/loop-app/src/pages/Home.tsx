@@ -623,7 +623,7 @@ function LoopFeatureCard({
           <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 pb-2 pt-4 sm:px-5 sm:pt-5">
             <div className="flex min-w-0 items-center gap-3">
               {loop.avatar ? (
-                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-contain object-center shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-cover object-center shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
               ) : (
                 <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[13px] font-black text-white">
                   {avatarInitial}
@@ -850,7 +850,7 @@ function MiniLoopCard({ loop, onOpen }: { loop: HomeMiniLoop; onOpen: (loop: Hom
         )}
         <div className="mb-1.5 flex items-center gap-1.5">
           {loop.avatar ? (
-            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-contain object-center" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-cover object-center" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
           ) : (
             <div className="flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[10px] font-black text-white">
               {avatarInitial}
@@ -1820,7 +1820,7 @@ export default function Home() {
 
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#090611] via-[#090611]/70 to-transparent p-4">
                 <div className="mb-3 flex items-center gap-2">
-                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-contain object-center" />
+                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-cover object-center" />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-white">{selectedLoop.creator}</p>
                     <p className="truncate text-[10px] text-violet-100/80">{selectedLoop.tag}</p>
