@@ -55,30 +55,21 @@ export default function StickerStudio() {
     let cancelled = false;
     const drawSticker = (image?: HTMLImageElement) => {
       context.clearRect(0, 0, canvas.width, canvas.height);
-      context.save();
-      context.beginPath();
-      context.arc(256, 256, 224, 0, Math.PI * 2);
       if (background !== "transparent") {
         context.fillStyle = background;
-        context.fill();
+        context.fillRect(0, 0, canvas.width, canvas.height);
       }
 
       if (image) {
-        context.save();
-        context.beginPath();
-        context.arc(256, 256, 216, 0, Math.PI * 2);
-        context.clip();
-        const scale = Math.max(432 / image.width, 432 / image.height);
+        const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
         const width = image.width * scale;
         const height = image.height * scale;
-        context.drawImage(image, 256 - width / 2, 256 - height / 2, width, height);
-        context.restore();
+        context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
       }
 
-      context.lineWidth = 9;
+      context.lineWidth = 8;
       context.strokeStyle = "rgba(255,255,255,0.96)";
-      context.stroke();
-      context.restore();
+      context.strokeRect(context.lineWidth / 2, context.lineWidth / 2, canvas.width - context.lineWidth, canvas.height - context.lineWidth);
 
       context.textAlign = "center";
       context.textBaseline = "middle";
@@ -296,7 +287,7 @@ export default function StickerStudio() {
           <section className="order-1 flex flex-col items-center justify-center gap-4 rounded-2xl border border-border bg-card/70 p-4 sm:p-6 lg:order-2">
             <div className="flex items-center gap-2 text-sm font-semibold"><Sparkles className="h-4 w-4 text-primary" /> Canlı önizleme</div>
             <div
-              className="w-full max-w-[360px] rounded-3xl border border-border p-3"
+              className="w-full max-w-[360px] border border-border p-3"
               style={{ background: "conic-gradient(#e5e7eb 25%, white 0 50%, #e5e7eb 0 75%, white 0) 0 / 20px 20px" }}
             >
               <canvas ref={canvasRef} width={512} height={512} aria-label="Tasarlanan sticker önizlemesi" className="block h-auto w-full" />
