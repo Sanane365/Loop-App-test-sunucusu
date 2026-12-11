@@ -1,4 +1,4 @@
-import { Bell, BookOpen, Search, User, LogOut, Home, MessageCircle, Mic, Mail, Shield, Bookmark, Moon, Sun, Menu, Settings as SettingsIcon, ScrollText, Globe2 } from "lucide-react";
+import { Bell, BookOpen, Search, User, LogOut, Home, MessageCircle, Mic, Mail, Shield, Bookmark, Moon, Sun, Menu, Settings as SettingsIcon, ScrollText, Globe2, Palette } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { useState, useEffect } from "react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -69,6 +69,8 @@ export function Header({ feedType, onFeedChange }: HeaderProps) {
     { href: "/bookmarks", label: t("bookmarks"), icon: Bookmark },
     { href: "/settings", label: t("settings"), icon: SettingsIcon },
   ];
+
+  if (user) navItems.splice(6, 0, { href: "/sticker-studio", label: "Sticker Stüdyosu", icon: Palette });
 
   if (isMod) {
     navItems.push({ href: "/admin", label: t("admin"), icon: Shield });

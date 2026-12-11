@@ -37,6 +37,7 @@ import PrivacySettings from "@/pages/PrivacySettings";
 import MentionsRepliesSettings from "@/pages/MentionsRepliesSettings";
 import BlockedUsers from "@/pages/BlockedUsers";
 import AccountCenter from "@/pages/AccountCenter";
+import StickerStudio from "@/pages/StickerStudio";
 import { StoryNavigation } from "@/components/shared/StoryNavigation";
 
 const queryClient = new QueryClient();
@@ -55,6 +56,7 @@ function Router() {
       <Route path="/" component={Home} />
       <Route path="/explore" component={Explore} />
       <Route path="/create" component={Create} />
+      <Route path="/sticker-studio" component={StickerStudio} />
       <Route path="/community" component={Community} />
       <Route path="/community/voice" component={VoiceRoutePlaceholder} />
       <Route path="/chat" component={Chat} />
