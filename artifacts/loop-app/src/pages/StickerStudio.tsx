@@ -276,14 +276,14 @@ export default function StickerStudio() {
     const deltaX = point.x - textPosition.x;
     const deltaY = point.y - textPosition.y;
     const localPoint = {
-      x: textPosition.x + deltaX * Math.cos(radians) + deltaY * Math.sin(radians),
-      y: textPosition.y - deltaX * Math.sin(radians) + deltaY * Math.cos(radians),
+      x: deltaX * Math.cos(radians) + deltaY * Math.sin(radians),
+      y: -deltaX * Math.sin(radians) + deltaY * Math.cos(radians),
     };
 
     const canvasScale = canvas.width / canvasRect.width;
-    const rotateHandleY = textPosition.y + bounds.top - 20 * canvasScale;
+    const rotateHandleY = bounds.top - 20 * canvasScale;
     const overRotateHandle = textSelected &&
-      Math.hypot(localPoint.x - textPosition.x, localPoint.y - rotateHandleY) <= 28 * canvasScale;
+      Math.hypot(localPoint.x, localPoint.y - rotateHandleY) <= 28 * canvasScale;
     const overResizeHandle = !overRotateHandle && textSelected &&
       localPoint.x >= bounds.left + bounds.width - 32 &&
       localPoint.y >= bounds.top + bounds.height - 32 &&
