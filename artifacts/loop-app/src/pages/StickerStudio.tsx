@@ -35,13 +35,75 @@ type SavedSticker = {
   designData: Partial<StickerDesign> | null;
 };
 
+type TextBounds = { left: number; top: number; width: number; height: number };
+type TextDragState = {
+  pointerId: number;
+  mode: "move" | "resize";
+  startX: number;
+  startY: number;
+  textX: number;
+  textY: number;
+  fontSize: number;
+};
+
+function getStickerTextLayout(
+  context: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  x: number,
+  y: number,
+) {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+
+  const wrapText = (size: number) => {
+    context.font = `700 ${size}px "Trebuchet MS", "Segoe UI", sans-serif`;
+    const lines: string[] = [];
+    let currentLine = "";
+    for (const word of words) {
+      const nextLine = currentLine ? `${currentLine} ${word}` : word;
+      if (currentLine && context.measureText(nextLine).width > 370) {
+        lines.push(currentLine);
+        currentLine = word;
+      } else {
+        currentLine = nextLine;
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+    return lines;
+  };
+
+  let drawFontSize = fontSize;
+  let lines = wrapText(drawFontSize);
+  while (lines.length > 5 && drawFontSize > 18) {
+    drawFontSize -= 2;
+    lines = wrapText(drawFontSize);
+  }
+  lines = lines.slice(0, 5);
+  context.font = `700 ${drawFontSize}px "Trebuchet MS", "Segoe UI", sans-serif`;
+  const width = Math.min(390, Math.max(...lines.map(line => context.measureText(line).width)));
+  const lineHeight = drawFontSize * 1.12;
+  const firstY = y - ((lines.length - 1) * lineHeight) / 2;
+  return {
+    lines,
+    fontSize: drawFontSize,
+    lineHeight,
+    firstY,
+    left: x - width / 2,
+    top: firstY - lineHeight / 2,
+    width,
+    height: lineHeight * lines.length,
+  };
+}
+
 export default function StickerStudio() {
   const { user } = useAuth();
   const { toast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const previewImageRef = useRef<HTMLImageElement | null>(null);
-  const dragPointerIdRef = useRef<number | null>(null);
+  const textBoundsRef = useRef<TextBounds | null>(null);
+  const textDragRef = useRef<TextDragState | null>(null);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [emoji, setEmoji] = useState("✨");
@@ -49,6 +111,8 @@ export default function StickerStudio() {
   const [textColor, setTextColor] = useState("#ffffff");
   const [fontSize, setFontSize] = useState(42);
   const [textPosition, setTextPosition] = useState({ x: 256, y: 315 });
+  const [textSelected, setTextSelected] = useState(false);
+  const [selectionBounds, setSelectionBounds] = useState<TextBounds | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [savedSourceUrl, setSavedSourceUrl] = useState<string | null>(null);
@@ -153,76 +217,97 @@ export default function StickerStudio() {
         context.fillText(emoji.trim(), 256, text.trim() ? 175 : 256, 360);
       }
 
-      const words = text.trim().split(/\s+/).filter(Boolean);
-      if (words.length) {
-        const wrapText = (size: number) => {
-          context.font = `700 ${size}px "Trebuchet MS", "Segoe UI", sans-serif`;
-          const wrappedLines: string[] = [];
-          let currentLine = "";
-          for (const word of words) {
-            const nextLine = currentLine ? `${currentLine} ${word}` : word;
-            if (currentLine && context.measureText(nextLine).width > 370) {
-              wrappedLines.push(currentLine);
-              currentLine = word;
-            } else {
-              currentLine = nextLine;
-            }
-          }
-          if (currentLine) wrappedLines.push(currentLine);
-          return wrappedLines;
-        };
-        let drawFontSize = fontSize;
-        let lines = wrapText(drawFontSize);
-        while (lines.length > 5 && drawFontSize > 18) {
-          drawFontSize -= 2;
-          lines = wrapText(drawFontSize);
+      const textLayout = getStickerTextLayout(context, text, fontSize, textPosition.x, textPosition.y);
+      textBoundsRef.current = textLayout
+        ? {
+          left: textLayout.left - 10,
+          top: textLayout.top - 10,
+          width: textLayout.width + 20,
+          height: textLayout.height + 20,
         }
-
-        const lineHeight = drawFontSize * 1.12;
-        const firstY = textPosition.y - ((lines.length - 1) * lineHeight) / 2;
-        context.lineWidth = Math.max(4, drawFontSize * 0.12);
+        : null;
+      setSelectionBounds(textSelected ? textBoundsRef.current : null);
+      if (textLayout) {
+        context.font = `700 ${textLayout.fontSize}px "Trebuchet MS", "Segoe UI", sans-serif`;
+        context.lineWidth = Math.max(4, textLayout.fontSize * 0.12);
         context.lineJoin = "round";
         context.strokeStyle = "rgba(0,0,0,0.68)";
         context.fillStyle = textColor;
-        lines.slice(0, 5).forEach((lineText, index) => {
-          const y = firstY + index * lineHeight;
-          context.strokeText(lineText, textPosition.x, y, 390);
-          context.fillText(lineText, textPosition.x, y, 390);
+        textLayout.lines.forEach((lineText, index) => {
+          const lineY = textLayout.firstY + index * textLayout.lineHeight;
+          context.strokeText(lineText, textPosition.x, lineY, 390);
+          context.fillText(lineText, textPosition.x, lineY, 390);
         });
       }
       context.shadowBlur = 0;
     };
 
     drawSticker(previewImageRef.current ?? undefined);
-  }, [background, emoji, fontSize, imageReady, imageUrl, text, textColor, textPosition]);
+  }, [background, emoji, fontSize, imageReady, imageUrl, text, textColor, textPosition, textSelected]);
 
-  const updateTextPosition = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+  const getCanvasPoint = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) return null;
     const bounds = canvas.getBoundingClientRect();
-    setTextPosition({
-      x: Math.round(Math.max(0, Math.min(512, ((event.clientX - bounds.left) / bounds.width) * 512))),
-      y: Math.round(Math.max(0, Math.min(512, ((event.clientY - bounds.top) / bounds.height) * 512))),
-    });
+    if (!bounds.width || !bounds.height) return null;
+    return {
+      x: ((event.clientX - bounds.left) / bounds.width) * canvas.width,
+      y: ((event.clientY - bounds.top) / bounds.height) * canvas.height,
+    };
   };
 
   const startTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!text.trim()) return;
+    const point = getCanvasPoint(event);
+    const bounds = textBoundsRef.current;
+    if (!point || !bounds) return;
+
+    const overResizeHandle = textSelected &&
+      point.x >= bounds.left + bounds.width - 32 &&
+      point.y >= bounds.top + bounds.height - 32 &&
+      point.x <= bounds.left + bounds.width + 8 &&
+      point.y <= bounds.top + bounds.height + 8;
+    const overText = point.x >= bounds.left && point.x <= bounds.left + bounds.width &&
+      point.y >= bounds.top && point.y <= bounds.top + bounds.height;
+    if (!overResizeHandle && !overText) {
+      setTextSelected(false);
+      return;
+    }
+
     event.preventDefault();
-    dragPointerIdRef.current = event.pointerId;
+    textDragRef.current = {
+      pointerId: event.pointerId,
+      mode: overResizeHandle ? "resize" : "move",
+      startX: point.x,
+      startY: point.y,
+      textX: textPosition.x,
+      textY: textPosition.y,
+      fontSize,
+    };
+    setTextSelected(true);
     event.currentTarget.setPointerCapture(event.pointerId);
-    updateTextPosition(event);
   };
 
   const moveTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (dragPointerIdRef.current !== event.pointerId) return;
+    const drag = textDragRef.current;
+    const point = getCanvasPoint(event);
+    if (!drag || drag.pointerId !== event.pointerId || !point) return;
     event.preventDefault();
-    updateTextPosition(event);
+    const deltaX = point.x - drag.startX;
+    const deltaY = point.y - drag.startY;
+    if (drag.mode === "move") {
+      setTextPosition({
+        x: Math.round(Math.max(0, Math.min(512, drag.textX + deltaX))),
+        y: Math.round(Math.max(0, Math.min(512, drag.textY + deltaY))),
+      });
+    } else {
+      setFontSize(Math.round(Math.max(18, Math.min(64, drag.fontSize + (deltaX + deltaY) / 4))));
+    }
   };
 
   const finishTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (dragPointerIdRef.current === event.pointerId) {
-      dragPointerIdRef.current = null;
+    if (textDragRef.current?.pointerId === event.pointerId) {
+      textDragRef.current = null;
     }
   };
 
@@ -237,6 +322,7 @@ export default function StickerStudio() {
     setTextColor(design.textColor ?? "#ffffff");
     setFontSize(design.fontSize ?? 42);
     setTextPosition({ x: design.textX ?? 256, y: design.textY ?? 315 });
+    setTextSelected(false);
     setImageFile(null);
     setSavedSourceUrl(sticker.sourceMediaUrl || (!hasDesign ? sticker.mediaUrl : null));
     setClearSourceImage(false);
@@ -252,6 +338,7 @@ export default function StickerStudio() {
     setTextColor("#ffffff");
     setFontSize(42);
     setTextPosition({ x: 256, y: 315 });
+    setTextSelected(false);
     setImageFile(null);
     setSavedSourceUrl(null);
     setClearSourceImage(false);
@@ -398,7 +485,7 @@ export default function StickerStudio() {
                 id="sticker-size"
                 aria-label="Yazı boyutu"
                 type="range"
-                min={28}
+                min={18}
                 max={64}
                 step={1}
                 value={fontSize}
@@ -461,23 +548,41 @@ export default function StickerStudio() {
               className="w-full max-w-[360px] border border-border p-3"
               style={{ background: "conic-gradient(#e5e7eb 25%, white 0 50%, #e5e7eb 0 75%, white 0) 0 / 20px 20px" }}
             >
-              <canvas
-                ref={canvasRef}
-                width={512}
-                height={512}
-                aria-label={text.trim() ? "Yazıyı sürükleyerek konumlandır" : "Tasarlanan sticker önizlemesi"}
-                className={`block h-auto w-full ${text.trim() ? "cursor-grab active:cursor-grabbing" : ""}`}
-                style={{ touchAction: text.trim() ? "none" : "auto" }}
-                onPointerDown={startTextDrag}
-                onPointerMove={moveTextDrag}
-                onPointerUp={finishTextDrag}
-                onPointerCancel={finishTextDrag}
-                onLostPointerCapture={finishTextDrag}
-              />
+              <div className="relative">
+                <canvas
+                  ref={canvasRef}
+                  width={512}
+                  height={512}
+                  aria-label={text.trim() ? "Yazıyı seçip sürükleyin; boyutlandırma tutamacını kullanın" : "Tasarlanan sticker önizlemesi"}
+                  className={`block h-auto w-full ${text.trim() ? "cursor-grab active:cursor-grabbing" : ""}`}
+                  style={{ touchAction: text.trim() ? "none" : "auto" }}
+                  onPointerDown={startTextDrag}
+                  onPointerMove={moveTextDrag}
+                  onPointerUp={finishTextDrag}
+                  onPointerCancel={finishTextDrag}
+                  onLostPointerCapture={finishTextDrag}
+                />
+                {textSelected && selectionBounds && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute rounded-sm border-2 border-primary"
+                    style={{
+                      left: `${(selectionBounds.left / 512) * 100}%`,
+                      top: `${(selectionBounds.top / 512) * 100}%`,
+                      width: `${(selectionBounds.width / 512) * 100}%`,
+                      height: `${(selectionBounds.height / 512) * 100}%`,
+                    }}
+                  >
+                    <span className="absolute -bottom-2 -right-2 h-4 w-4 rounded-full border-2 border-white bg-primary shadow" />
+                  </div>
+                )}
+              </div>
             </div>
             {previewError && <p role="alert" className="text-center text-sm text-destructive">{previewError}</p>}
             <p className="text-center text-xs text-muted-foreground">
-              {text.trim() ? "Yazıyı önizleme alanında sürükleyin veya X/Y çubuklarıyla konumlandırın." : "Şeffaf arka planla PNG olarak kaydedilir."}
+              {text.trim()
+                ? "Yazıyı seçip sürükleyerek taşıyın; seçiliyken köşe tutamacıyla büyütüp küçültün."
+                : "Şeffaf arka planla PNG olarak kaydedilir."}
             </p>
           </section>
         </div>
