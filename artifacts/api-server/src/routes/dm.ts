@@ -1,7 +1,7 @@
-import { Router } from "express";
-import { db } from "@workspace/db";
+import { Router, type RequestHandler } from "express";
+import { db, ensureMessageLikesTable } from "@workspace/db";
 import { directMessagesTable, usersTable, dmGroupsTable, dmGroupMembersTable, dmGroupMessagesTable } from "@workspace/db";
-import { eq, or, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, or, and, asc, desc, gt, sql, inArray } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import multer from "multer";
 import path from "path";
@@ -37,53 +37,86 @@ const dmRequestsReady = db.execute(sql`
   CREATE UNIQUE INDEX IF NOT EXISTS dm_message_requests_pending_pair_idx
   ON dm_message_requests (sender_id, receiver_id) WHERE status = 'pending'
 `));
-const ensureMessageLikesTable = db.execute(sql`
-  CREATE TABLE IF NOT EXISTS message_likes (
-    message_type text NOT NULL,
-    message_id integer NOT NULL,
-    user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    emoji text NOT NULL DEFAULT '❤️',
-    created_at timestamp NOT NULL DEFAULT now(),
-    PRIMARY KEY (message_type, message_id, user_id)
-  )
-`).then(() => db.execute(sql`
-  ALTER TABLE message_likes ADD COLUMN IF NOT EXISTS emoji text NOT NULL DEFAULT '❤️'
-`));
+
 
 const ensureDmContactNamesTable = Promise.resolve();
-const ensureDmStickersTable = Promise.all([
-  db.execute(sql`
-    CREATE TABLE IF NOT EXISTS dm_stickers (
-      id serial PRIMARY KEY,
-      creator_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name text NOT NULL,
-      media_url text NOT NULL,
-      created_at timestamp NOT NULL DEFAULT now()
-    )
-  `),
-  db.execute(sql`
-    CREATE TABLE IF NOT EXISTS dm_sticker_favorites (
-      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      sticker_id integer NOT NULL REFERENCES dm_stickers(id) ON DELETE CASCADE,
-      created_at timestamp NOT NULL DEFAULT now(),
-      PRIMARY KEY (user_id, sticker_id)
-    )
-  `),
-]);
+let dmStickersTableReady: Promise<unknown> | null = null;
+export function ensureDmStickersTable() {
+  if (!dmStickersTableReady) {
+    dmStickersTableReady = db.execute(sql`
+      CREATE TABLE IF NOT EXISTS dm_stickers (
+        id serial PRIMARY KEY,
+        creator_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        media_url text NOT NULL,
+        source_media_url text,
+        design_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `).then(() => db.execute(sql`
+      CREATE TABLE IF NOT EXISTS dm_sticker_favorites (
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sticker_id integer NOT NULL REFERENCES dm_stickers(id) ON DELETE CASCADE,
+        created_at timestamp NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, sticker_id)
+      )
+    `)).then(() => Promise.all([
+      db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS source_media_url text`),
+      db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS design_data jsonb NOT NULL DEFAULT '{}'::jsonb`),
+    ])).catch(error => {
+      dmStickersTableReady = null;
+      throw error;
+    });
+  }
+  return dmStickersTableReady;
+}
+
+interface MessageLikeData {
+  likeCount: number;
+  isLiked: boolean;
+  likedEmoji: string | null;
+  reactionEmoji: string;
+}
+
+const emptyMessageLikeData: MessageLikeData = {
+  likeCount: 0,
+  isLiked: false,
+  likedEmoji: null,
+  reactionEmoji: "❤️",
+};
+
+async function loadMessageLikeData(type: "dm" | "group", messageIds: number[], userId: number) {
+  const result = new Map<number, MessageLikeData>();
+  for (const messageId of messageIds) result.set(messageId, emptyMessageLikeData);
+  if (messageIds.length === 0) return result;
+
+  await ensureMessageLikesTable();
+  const messageIdParameters = sql.join(messageIds.map(messageId => sql`${messageId}`), sql`, `);
+  const rows = await db.execute(sql`
+    SELECT
+      message_id AS "messageId",
+      count(*)::int AS "likeCount",
+      bool_or(user_id = ${userId}) AS "isLiked",
+      (array_agg(emoji ORDER BY created_at DESC))[1] AS "reactionEmoji",
+      (array_agg(emoji ORDER BY created_at DESC) FILTER (WHERE user_id = ${userId}))[1] AS "likedEmoji"
+    FROM message_likes
+    WHERE message_type = ${type} AND message_id IN (${messageIdParameters})
+    GROUP BY message_id
+  `);
+  for (const row of rows.rows) {
+    result.set(Number(row.messageId), {
+      likeCount: Number(row.likeCount ?? 0),
+      isLiked: Boolean(row.isLiked),
+      likedEmoji: row.likedEmoji == null ? null : String(row.likedEmoji),
+      reactionEmoji: String(row.reactionEmoji ?? "❤️"),
+    });
+  }
+  return result;
+}
 
 async function messageLikeData(type: "dm" | "group", messageId: number, userId: number) {
-  await ensureMessageLikesTable;
-  const [count, liked, reaction] = await Promise.all([
-    db.execute(sql`SELECT count(*)::int AS count FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId}`),
-    db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId} AND user_id = ${userId}`),
-    db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = ${type} AND message_id = ${messageId} ORDER BY created_at DESC LIMIT 1`),
-  ]);
-  return {
-    likeCount: Number(count.rows[0]?.count ?? 0),
-    isLiked: liked.rows.length > 0,
-    likedEmoji: liked.rows[0]?.emoji ?? null,
-    reactionEmoji: reaction.rows[0]?.emoji ?? "❤️",
-  };
+  const result = await loadMessageLikeData(type, [messageId], userId);
+  return result.get(messageId) ?? emptyMessageLikeData;
 }
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -99,7 +132,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } });
 const stickerUpload = multer({
   storage,
-  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 8 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, callback) => {
     if (["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.mimetype)) {
       callback(null, true);
@@ -108,6 +141,101 @@ const stickerUpload = multer({
     callback(new Error("Sticker yalnızca PNG, JPG, WebP veya GIF olabilir"));
   },
 });
+const stickerUploadFields = stickerUpload.fields([
+  { name: "file", maxCount: 1 },
+  { name: "sourceFile", maxCount: 1 },
+]);
+
+type StickerDesignData = {
+  text: string;
+  emoji: string;
+  background: string;
+  textColor: string;
+  fontSize: number;
+  rotation: number;
+  textX: number;
+  textY: number;
+};
+
+function parseStickerDesign(value: unknown): StickerDesignData | null {
+  if (typeof value !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const design = parsed as Record<string, unknown>;
+  const text = typeof design.text === "string" ? design.text : "";
+  const emoji = typeof design.emoji === "string" ? design.emoji : "";
+  const background = typeof design.background === "string" ? design.background : "transparent";
+  const textColor = typeof design.textColor === "string" ? design.textColor : "#ffffff";
+  const fontSize = Number(design.fontSize ?? 42);
+  const rotation = Number(design.rotation ?? 0);
+  const textX = Number(design.textX ?? 256);
+  const textY = Number(design.textY ?? 315);
+  if (
+    text.length > 90 || emoji.length > 12 ||
+    (background !== "transparent" && !/^#[0-9a-f]{6}$/i.test(background)) ||
+    !/^#[0-9a-f]{6}$/i.test(textColor) ||
+    !Number.isFinite(fontSize) || fontSize < 18 || fontSize > 64 ||
+    !Number.isFinite(rotation) || rotation < 0 || rotation > 360 ||
+    !Number.isFinite(textX) || textX < 0 || textX > 512 ||
+    !Number.isFinite(textY) || textY < 0 || textY > 512
+  ) return null;
+  return { text, emoji, background, textColor, fontSize, rotation, textX, textY };
+}
+
+function getStickerUploadFiles(req: { files?: unknown }) {
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  return {
+    sticker: files?.["file"]?.[0],
+    source: files?.["sourceFile"]?.[0],
+    all: Object.values(files ?? {}).flat(),
+  };
+}
+
+const handleStickerUpload: RequestHandler = (req, res, next) => {
+  stickerUploadFields(req, res, error => {
+    if (!error) {
+      next();
+      return;
+    }
+
+    req.log.warn({ err: error }, "Sticker upload failed");
+    if (error instanceof multer.MulterError) {
+      const message = error.code === "LIMIT_FILE_SIZE"
+        ? "Görseller 8 MB'dan küçük olmalı."
+        : error.code === "LIMIT_FILE_COUNT"
+          ? "En fazla iki görsel yükleyebilirsiniz."
+          : "Sticker görseli yüklenemedi.";
+      res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: message });
+      return;
+    }
+    if (error instanceof Error && error.message === "Sticker yalnızca PNG, JPG, WebP veya GIF olabilir") {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    res.status(500).json({ error: "Görsel yüklenemedi. Lütfen tekrar deneyin." });
+  });
+};
+
+async function removeStickerUpload(file: Express.Multer.File) {
+  await fs.promises.rm(file.path, { force: true });
+}
+
+async function removeStoredStickerMedia(mediaUrl: unknown, logError: (error: unknown) => void) {
+  const prefix = "/api/uploads/";
+  if (typeof mediaUrl !== "string" || !mediaUrl.startsWith(prefix)) return;
+  const fileName = mediaUrl.slice(prefix.length);
+  if (!fileName || path.basename(fileName) !== fileName) return;
+  try {
+    await fs.promises.rm(path.join(uploadDir, fileName), { force: true });
+  } catch (error) {
+    logError(error);
+  }
+}
 const instantShareUpload = multer({
   storage,
   limits: { fileSize: 20 * 1024 * 1024, files: 1 },
@@ -183,16 +311,30 @@ const parseInstantShareUpload: import("express").RequestHandler = (req, res, nex
   });
 };
 
+let dmModerationSchemaReady: Promise<void> | undefined;
+
+function ensureDmModerationSchema() {
+  if (!dmModerationSchemaReady) {
+    dmModerationSchemaReady = Promise.all([
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_settings (id boolean PRIMARY KEY DEFAULT true, enabled boolean NOT NULL DEFAULT true, spam_window_seconds integer NOT NULL DEFAULT 30, abilities text NOT NULL DEFAULT '')`),
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_words (id serial PRIMARY KEY, word text NOT NULL UNIQUE, created_at timestamp NOT NULL DEFAULT now())`),
+      db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_reports (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, source text NOT NULL, message text NOT NULL, matched_word text, confidence text NOT NULL DEFAULT 'high', status text NOT NULL DEFAULT 'open', decided_by integer REFERENCES users(id), decision text, created_at timestamp NOT NULL DEFAULT now(), decided_at timestamp)`),
+    ]).then(() => undefined).catch((error) => {
+      dmModerationSchemaReady = undefined;
+      throw error;
+    });
+  }
+  return dmModerationSchemaReady;
+}
+
 async function moderateDmMessage(userId: number, content: string) {
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_settings (id boolean PRIMARY KEY DEFAULT true, enabled boolean NOT NULL DEFAULT true, spam_window_seconds integer NOT NULL DEFAULT 30, abilities text NOT NULL DEFAULT '')`);
+  await ensureDmModerationSchema();
   const settings = await db.execute(sql`SELECT enabled, abilities FROM bobi_settings WHERE id = true`);
   if (settings.rows[0]?.enabled === false) return null;
   const behaviorText = String(settings.rows[0]?.abilities ?? "").toLocaleLowerCase("tr-TR");
   if (/(dm|özel mesaj).*(kapat|etme|denetleme)/.test(behaviorText)) return null;
   const muteMatch = behaviorText.match(/(\d+)\s*(dk|dakika|dakikalık)\s*(sustur|mute)/);
   const muteMinutes = Math.min(1440, Math.max(1, Number(muteMatch?.[1] ?? 5)));
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_words (id serial PRIMARY KEY, word text NOT NULL UNIQUE, created_at timestamp NOT NULL DEFAULT now())`);
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS bobi_reports (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, source text NOT NULL, message text NOT NULL, matched_word text, confidence text NOT NULL DEFAULT 'high', status text NOT NULL DEFAULT 'open', decided_by integer REFERENCES users(id), decision text, created_at timestamp NOT NULL DEFAULT now(), decided_at timestamp)`);
   const words = await db.execute(sql`SELECT word FROM bobi_words`);
   const normalize = (value: string) => value.toLocaleLowerCase("tr-TR").replace(/[^\p{L}\p{N}]+/gu, " ");
   const matched = words.rows.map((row) => String(row.word)).find((word) => normalize(content).includes(normalize(word)));
@@ -208,8 +350,21 @@ async function moderateDmMessage(userId: number, content: string) {
   return { reason: `Bobi: yasaklı kelime nedeniyle DM erişimin ${muteMinutes} dakika kısıtlandı.` };
 }
 
-async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, viewerId: number) {
-  const sender = await getUserWithStats(msg.senderId, viewerId);
+async function getDmSender(userId: number) {
+  const [sender] = await db.select({
+    id: usersTable.id,
+    username: usersTable.username,
+    displayName: usersTable.displayName,
+    avatarUrl: usersTable.avatarUrl,
+  }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+  return sender ?? null;
+}
+
+function formatDmMessage(
+  msg: typeof directMessagesTable.$inferSelect,
+  sender: Awaited<ReturnType<typeof getDmSender>> | null,
+  likes: MessageLikeData,
+) {
   return {
     id: msg.id,
     senderId: msg.senderId,
@@ -220,10 +375,35 @@ async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, viewe
     voiceUrl: msg.voiceUrl,
     voiceDuration: msg.voiceDuration,
     isRead: msg.isRead,
-    sender: sender ?? null,
+    sender,
     createdAt: msg.createdAt.toISOString(),
-    ...(await messageLikeData("dm", msg.id, viewerId)),
+    ...likes,
   };
+}
+
+async function enrichMessage(msg: typeof directMessagesTable.$inferSelect, _viewerId: number) {
+  const [sender, likes] = await Promise.all([
+    getDmSender(msg.senderId),
+    loadMessageLikeData("dm", [msg.id], _viewerId),
+  ]);
+  return formatDmMessage(msg, sender, likes.get(msg.id) ?? emptyMessageLikeData);
+}
+
+async function enrichMessages(messages: (typeof directMessagesTable.$inferSelect)[], viewerId: number) {
+  if (messages.length === 0) return [];
+  const senderIds = [...new Set(messages.map(message => message.senderId))];
+  const [senders, likes] = await Promise.all([
+    Promise.all(senderIds.map(getDmSender)),
+    loadMessageLikeData("dm", messages.map(message => message.id), viewerId),
+  ]);
+  const sendersById = new Map(senderIds.map((id, index) => [id, senders[index]]));
+  return messages.map(message =>
+    formatDmMessage(
+      message,
+      sendersById.get(message.senderId) ?? null,
+      likes.get(message.id) ?? emptyMessageLikeData,
+    ),
+  );
 }
 
 async function getDmAccessError(senderId: number, receiverId: number) {
@@ -471,7 +651,7 @@ router.post("/dm/messages/:messageId/like", requireAuth, async (req, res) => {
     message.senderId === viewerId ? message.receiverId : message.senderId,
   );
   if (accessError) { res.status(accessError.status).json({ error: accessError.error }); return; }
-  await ensureMessageLikesTable;
+  await ensureMessageLikesTable();
   const emoji = typeof req.body?.emoji === "string" && req.body.emoji.trim() ? req.body.emoji : "❤️";
   const existing = await db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = 'dm' AND message_id = ${messageId} AND user_id = ${viewerId}`);
   if (existing.rows.length && existing.rows[0]?.emoji === emoji) {
@@ -798,13 +978,16 @@ router.post("/dm/instant-shares/:shareId/reply", requireAuth, async (req, res) =
 
 router.get("/dm/stickers", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
+    const mineOnly = req.query["mine"] === "true";
     const result = await db.execute(sql`
       SELECT sticker.id, sticker.creator_id AS "creatorId", sticker.name, sticker.media_url AS "mediaUrl",
+        sticker.source_media_url AS "sourceMediaUrl", sticker.design_data AS "designData",
         sticker.created_at AS "createdAt", (favorite.user_id IS NOT NULL) AS "isFavorite"
       FROM dm_stickers sticker
       LEFT JOIN dm_sticker_favorites favorite
         ON favorite.sticker_id = sticker.id AND favorite.user_id = ${req.user!.id}
+      ${mineOnly ? sql`WHERE sticker.creator_id = ${req.user!.id}` : sql``}
       ORDER BY (favorite.user_id IS NOT NULL) DESC, sticker.created_at DESC, sticker.id DESC
       LIMIT 200
     `);
@@ -816,33 +999,116 @@ router.get("/dm/stickers", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/dm/stickers", requireAuth, stickerUpload.single("file"), async (req, res) => {
+router.post("/dm/stickers", requireAuth, handleStickerUpload, async (req, res) => {
+  const files = getStickerUploadFiles(req);
+  const cleanupUploads = async () => {
+    await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
+      req.log.warn({ err: error }, "Sticker upload cleanup failed");
+    })));
+  };
   try {
-    if (!req.file) { res.status(400).json({ error: "Sticker görseli gerekli" }); return; }
+    if (!files.sticker) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker görseli gerekli" });
+      return;
+    }
     const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 60) : "";
     if (!name) {
-      await fs.promises.rm(req.file.path, { force: true });
+      await cleanupUploads();
       res.status(400).json({ error: "Sticker için bir ad gerekli" });
       return;
     }
-    await ensureDmStickersTable;
-    const mediaUrl = `/api/uploads/${req.file.filename}`;
+    const designData = req.body?.design === undefined ? {} : parseStickerDesign(req.body.design);
+    if (!designData) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker tasarımı geçersiz" });
+      return;
+    }
+    await ensureDmStickersTable();
+    const mediaUrl = `/api/uploads/${files.sticker.filename}`;
+    const sourceMediaUrl = files.source ? `/api/uploads/${files.source.filename}` : null;
     const result = await db.execute(sql`
-      INSERT INTO dm_stickers (creator_id, name, media_url)
-      VALUES (${req.user!.id}, ${name}, ${mediaUrl})
-      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl", created_at AS "createdAt"
+      INSERT INTO dm_stickers (creator_id, name, media_url, source_media_url, design_data)
+      VALUES (${req.user!.id}, ${name}, ${mediaUrl}, ${sourceMediaUrl}, ${JSON.stringify(designData)}::jsonb)
+      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl",
+        source_media_url AS "sourceMediaUrl", design_data AS "designData", created_at AS "createdAt"
     `);
     res.status(201).json({ ...result.rows[0], isFavorite: false });
   } catch (err) {
-    if (req.file) await fs.promises.rm(req.file.path, { force: true });
+    await cleanupUploads();
     req.log.error(err);
     res.status(500).json({ error: "Sticker kaydedilemedi" });
   }
 });
 
+router.patch("/dm/stickers/:stickerId", requireAuth, handleStickerUpload, async (req, res) => {
+  const files = getStickerUploadFiles(req);
+  const cleanupUploads = async () => {
+    await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
+      req.log.warn({ err: error }, "Sticker upload cleanup failed");
+    })));
+  };
+  try {
+    const stickerId = Number(req.params["stickerId"]);
+    const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 60) : "";
+    const designData = parseStickerDesign(req.body?.design);
+    if (!Number.isInteger(stickerId) || stickerId <= 0 || !name || !designData || !files.sticker) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker bilgileri geçersiz" });
+      return;
+    }
+    await ensureDmStickersTable();
+    const existing = await db.execute(sql`
+      SELECT media_url AS "mediaUrl", source_media_url AS "sourceMediaUrl", design_data AS "designData"
+      FROM dm_stickers
+      WHERE id = ${stickerId} AND creator_id = ${req.user!.id}
+      LIMIT 1
+    `);
+    const previous = existing.rows[0] as { mediaUrl: string; sourceMediaUrl: string | null; designData: unknown } | undefined;
+    if (!previous) {
+      await cleanupUploads();
+      res.status(404).json({ error: "Sticker bulunamadı" });
+      return;
+    }
+
+    const mediaUrl = `/api/uploads/${files.sticker.filename}`;
+    const clearSource = req.body?.clearSource === "true";
+    const hasPreviousDesign = Boolean(
+      previous.designData && typeof previous.designData === "object" &&
+      Object.keys(previous.designData as Record<string, unknown>).length > 0
+    );
+    const sourceMediaUrl = files.source
+      ? `/api/uploads/${files.source.filename}`
+      : clearSource
+        ? null
+        : previous.sourceMediaUrl ?? (!hasPreviousDesign ? previous.mediaUrl : null);
+    const result = await db.execute(sql`
+      UPDATE dm_stickers
+      SET name = ${name}, media_url = ${mediaUrl}, source_media_url = ${sourceMediaUrl},
+        design_data = ${JSON.stringify(designData)}::jsonb
+      WHERE id = ${stickerId} AND creator_id = ${req.user!.id}
+      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl",
+        source_media_url AS "sourceMediaUrl", design_data AS "designData", created_at AS "createdAt"
+    `);
+    const oldMedia = new Set([
+      previous.sourceMediaUrl && previous.sourceMediaUrl !== sourceMediaUrl && previous.sourceMediaUrl !== previous.mediaUrl
+        ? previous.sourceMediaUrl
+        : null,
+    ].filter((url): url is string => Boolean(url)));
+    await Promise.all([...oldMedia].map(url => removeStoredStickerMedia(url, error => {
+      req.log.warn({ err: error, url }, "Replaced sticker media cleanup failed");
+    })));
+    res.json({ ...result.rows[0], isFavorite: false });
+  } catch (err) {
+    await cleanupUploads();
+    req.log.error(err);
+    res.status(500).json({ error: "Sticker güncellenemedi" });
+  }
+});
+
 router.post("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerId = Number(req.params["stickerId"]);
     if (!Number.isInteger(stickerId) || stickerId <= 0) { res.status(400).json({ error: "Sticker numarası geçersiz" }); return; }
     const result = await db.execute(sql`
@@ -864,7 +1130,7 @@ router.post("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) =>
 
 router.delete("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerId = Number(req.params["stickerId"]);
     if (!Number.isInteger(stickerId) || stickerId <= 0) { res.status(400).json({ error: "Sticker numarası geçersiz" }); return; }
     await db.execute(sql`
@@ -1003,7 +1269,7 @@ router.post("/dm/groups/:groupId/messages/:messageId/like", requireAuth, async (
     .where(and(eq(dmGroupMessagesTable.id, messageId), eq(dmGroupMessagesTable.groupId, groupId)))
     .limit(1);
   if (!message) { res.status(404).json({ error: "Mesaj bulunamadı" }); return; }
-  await ensureMessageLikesTable;
+  await ensureMessageLikesTable();
   const emoji = typeof req.body?.emoji === "string" && req.body.emoji.trim() ? req.body.emoji : "❤️";
   const existing = await db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = 'group' AND message_id = ${messageId} AND user_id = ${req.user!.id}`);
   if (existing.rows.length && existing.rows[0]?.emoji === emoji) {
@@ -1305,6 +1571,12 @@ router.get("/dm/:userId", requireAuth, async (req, res) => {
   try {
     const myId = req.user!.id;
     const otherId = parseInt(req.params["userId"] as string);
+    const hasAfterId = req.query.afterId !== undefined;
+    const afterId = Number(req.query.afterId);
+    if (hasAfterId && (typeof req.query.afterId !== "string" || !Number.isSafeInteger(afterId) || afterId < 0)) {
+      res.status(400).json({ error: "Invalid afterId" });
+      return;
+    }
     const accessError = await getDmAccessError(myId, otherId);
     if (accessError?.error === "message_request_required") {
       res.json([]);
@@ -1312,17 +1584,36 @@ router.get("/dm/:userId", requireAuth, async (req, res) => {
     }
     if (accessError) { res.status(accessError.status).json({ error: accessError.error }); return; }
 
-    const messages = await db.select().from(directMessagesTable)
-      .where(or(
-        and(eq(directMessagesTable.senderId, myId), eq(directMessagesTable.receiverId, otherId)),
-        and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)),
-      ))
-      .orderBy(desc(directMessagesTable.createdAt));
+    const conversation = or(
+      and(eq(directMessagesTable.senderId, myId), eq(directMessagesTable.receiverId, otherId)),
+      and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)),
+    );
+    let messages: (typeof directMessagesTable.$inferSelect)[];
+    if (hasAfterId) {
+      messages = await db.select().from(directMessagesTable)
+        .where(and(
+          conversation,
+          gt(directMessagesTable.id, afterId),
+        ))
+        .orderBy(asc(directMessagesTable.id))
+        .limit(100);
+      const receivedIds = messages
+        .filter(message => message.senderId === otherId)
+        .map(message => message.id);
+      if (receivedIds.length > 0) {
+        await db.update(directMessagesTable).set({ isRead: true })
+          .where(inArray(directMessagesTable.id, receivedIds));
+      }
+    } else {
+      messages = await db.select().from(directMessagesTable)
+        .where(conversation)
+        .orderBy(desc(directMessagesTable.createdAt));
+      await db.update(directMessagesTable).set({ isRead: true })
+        .where(and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)));
+      messages.reverse();
+    }
 
-    await db.update(directMessagesTable).set({ isRead: true })
-      .where(and(eq(directMessagesTable.senderId, otherId), eq(directMessagesTable.receiverId, myId)));
-
-    const enriched = await Promise.all(messages.reverse().map(enrichMessage));
+    const enriched = await enrichMessages(messages, myId);
     res.json(enriched);
   } catch (err) {
     req.log.error(err);
@@ -1378,7 +1669,7 @@ router.post("/dm/:userId/stickers", requireAuth, async (req, res) => {
     }
     const accessError = await getDmAccessError(senderId, receiverId);
     if (accessError) { res.status(accessError.status).json({ error: accessError.error }); return; }
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerRows = await db.execute(sql`
       SELECT id, name, media_url AS "mediaUrl" FROM dm_stickers WHERE id = ${stickerId} LIMIT 1
     `);

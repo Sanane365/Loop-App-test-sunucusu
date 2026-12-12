@@ -1,7 +1,13 @@
 import app from "./app";
+import {
+  ensureEmblemAssetsTable,
+  ensureMessageLikesTable,
+  ensureQuestionsTables,
+} from "@workspace/db";
 import { logger } from "./lib/logger";
 import { loopMetadataMigration } from "./routes/loop";
 import { profileIntroVideoSchemaMigration } from "./routes/users";
+import { ensureDmStickersTable } from "./routes/dm";
 
 const rawPort = process.env["PORT"];
 
@@ -17,7 +23,14 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-Promise.all([loopMetadataMigration, profileIntroVideoSchemaMigration])
+Promise.all([
+  loopMetadataMigration,
+  profileIntroVideoSchemaMigration,
+  ensureMessageLikesTable(),
+  ensureDmStickersTable(),
+  ensureEmblemAssetsTable(),
+  ensureQuestionsTables(),
+])
   .then(() => {
     app.listen(port, (err) => {
       if (err) {

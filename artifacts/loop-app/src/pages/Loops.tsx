@@ -51,7 +51,6 @@ import { useAuth } from "@/lib/auth";
 import { Link, useLocation } from "wouter";
 import GifPicker from "@/components/shared/GifPicker";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
-import { getStoredVideoMuted, storeVideoMuted } from "@/lib/video-preferences";
 import { ChromaKeyAnimation } from "@/components/live/ChromaKeyAnimation";
 import { getListStoriesQueryKey } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -3303,11 +3302,16 @@ function HomeStyleLoopComments({
   onSticker,
   onClearMedia,
   onReply,
+  replyingTo,
+  onCancelReply,
 }: {
   open: boolean;
   replies: Array<{
+    id: number;
+    replyToId?: number | null;
     content: string;
     createdAt?: string;
+    userId?: number;
     user: {
       displayName?: string | null;
       username?: string;
@@ -3316,7 +3320,7 @@ function HomeStyleLoopComments({
   }>;
   commentText: string;
   onCommentTextChange: (value: string) => void;
-  onSubmit: () => Promise<void>;
+  onSubmit: () => Promise<number | null>;
   submitting: boolean;
   onClose: () => void;
   mediaUrl: string;
@@ -3324,10 +3328,13 @@ function HomeStyleLoopComments({
   onGifPick: (url: string) => void;
   onSticker: () => void;
   onClearMedia: () => void;
-  onReply: (username: string) => void;
+  onReply: (replyToId: number, username: string) => void;
+  replyingTo: string | null;
+  onCancelReply: () => void;
 }) {
   const [plusOpen, setPlusOpen] = useState(false);
   const [gifOpen, setGifOpen] = useState(false);
+  const [expandedReplies, setExpandedReplies] = useState<Set<number>>(() => new Set());
   const [dragOffset, setDragOffset] = useState(0);
   const startYRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
@@ -3355,9 +3362,18 @@ function HomeStyleLoopComments({
     startYRef.current = null;
   };
 
-  const handleReply = (username: string) => {
-    onReply(username);
+  const handleReply = (reply: (typeof replies)[number]) => {
+    const username = reply.user?.username;
+    if (!username) return;
+    onReply(reply.replyToId ?? reply.id, username);
     window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  const handleSubmit = async () => {
+    const threadId = await onSubmit();
+    if (threadId !== null) {
+      setExpandedReplies((current) => new Set(current).add(threadId));
+    }
   };
 
   useEffect(() => {
@@ -3414,57 +3430,94 @@ function HomeStyleLoopComments({
               <p className="text-sm">İlk yorumu sen yap!</p>
             </div>
           ) : (
-            replies.map((reply, index) => {
-              const username = reply.user?.username;
-              return (
-                <div key={`${reply.content}-${index}`} className="flex gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                    {reply.user?.avatarUrl ? (
-                      <img
-                        src={reply.user.avatarUrl}
-                        alt=""
-                        className="h-full w-full rounded-full object-cover"
-                      />
-                    ) : (
-                      (reply.user?.displayName || username || "K")
-                        .charAt(0)
-                        .toUpperCase()
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-0.5 flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[13px] font-semibold text-white">
-                        @{username || "bilinmeyen"}
-                      </span>
-                      <span className="text-[11px] text-white/55">
-                        ·{" "}
-                        {new Date(
-                          reply.createdAt || Date.now(),
-                        ).toLocaleDateString("tr-TR", {
-                          day: "numeric",
-                          month: "short",
-                        })}
-                      </span>
+            (() => {
+              const topLevel = replies.filter((reply) => !reply.replyToId);
+              const repliesByParent = new Map<number, typeof replies>();
+              replies.forEach((reply) => {
+                if (!reply.replyToId) return;
+                const threadReplies = repliesByParent.get(reply.replyToId) ?? [];
+                threadReplies.push(reply);
+                repliesByParent.set(reply.replyToId, threadReplies);
+              });
+
+              const renderReply = (reply: (typeof replies)[number], isNested = false) => {
+                const username = reply.user?.username;
+                return (
+                  <div key={reply.id} className={`flex gap-2.5 ${isNested ? "min-w-0" : ""}`}>
+                    <div className={`${isNested ? "h-7 w-7 text-[10px]" : "h-9 w-9 text-xs"} flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/10 font-bold text-primary`}>
+                      {reply.user?.avatarUrl ? (
+                        <img src={reply.user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        (reply.user?.displayName || username || "K").charAt(0).toUpperCase()
+                      )}
                     </div>
-                    <p className="break-words whitespace-pre-wrap text-[14px] leading-[1.45] text-white/95">
-                      {reply.content}
-                    </p>
-                    {username && (
-                      <button
-                        type="button"
-                        onClick={() => handleReply(username)}
-                        className="mt-1 text-[11px] font-semibold text-white/55 hover:text-white"
-                      >
-                        Yanıtla
-                      </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-semibold text-white">@{username || "bilinmeyen"}</span>
+                        <span className="text-[11px] text-white/55">
+                          · {new Date(reply.createdAt || Date.now()).toLocaleDateString("tr-TR", { day: "numeric", month: "short" })}
+                        </span>
+                      </div>
+                      <p className="break-words whitespace-pre-wrap text-[14px] leading-[1.45] text-white/95">{reply.content}</p>
+                      {username && (
+                        <button
+                          type="button"
+                          onClick={() => handleReply(reply)}
+                          className="mt-1 text-[11px] font-semibold text-white/55 hover:text-white"
+                        >
+                          Yanıtla
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              return topLevel.map((comment) => {
+                const threadReplies = repliesByParent.get(comment.id) ?? [];
+                const isExpanded = expandedReplies.has(comment.id);
+                return (
+                  <div key={comment.id} className="space-y-0">
+                    {renderReply(comment)}
+                    {threadReplies.length > 0 && (
+                      <div className="ml-[46px] mt-1">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedReplies((current) => {
+                            const next = new Set(current);
+                            if (next.has(comment.id)) next.delete(comment.id);
+                            else next.add(comment.id);
+                            return next;
+                          })}
+                          className="flex items-center gap-2 py-1 text-[12px] font-medium text-primary"
+                        >
+                          <svg viewBox="0 0 20 14" aria-hidden="true" className="h-3.5 w-5 shrink-0 overflow-visible">
+                            <path d="M2 1v5a5 5 0 0 0 5 5h10" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.25" opacity=".65" />
+                          </svg>
+                          {isExpanded ? "Yanıtları gizle" : `${threadReplies.length} yanıtı görüntüle`}
+                        </button>
+                        {isExpanded && (
+                          <div className="ml-2 mt-1 space-y-3 border-l border-white/15 pl-3">
+                            {threadReplies.map((reply) => renderReply(reply, true))}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
-              );
-            })
+                );
+              });
+            })()
           )}
         </div>
         <div className="relative border-t border-white/10 p-3">
+          {replyingTo && (
+            <div className="mb-2 flex items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-xs text-white/70">
+              <span><span className="text-violet-200">@{replyingTo}</span> kullanıcısına yanıt</span>
+              <button type="button" onClick={onCancelReply} aria-label="Yanıtı iptal et" className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           {gifOpen && (
             <GifPicker
               onSelect={(url) => {
@@ -3549,7 +3602,7 @@ function HomeStyleLoopComments({
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  void onSubmit();
+                  void handleSubmit();
                 }
               }}
               placeholder="Yorum yaz..."
@@ -3558,7 +3611,7 @@ function HomeStyleLoopComments({
             <button
               type="button"
               disabled={(!commentText.trim() && !mediaUrl) || submitting}
-              onClick={() => void onSubmit()}
+              onClick={() => void handleSubmit()}
               className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50"
             >
               {submitting ? (
@@ -3764,7 +3817,6 @@ function LoopScene({
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
   const pausedRef = useRef(false);
   const activeMediaUrl = loopMediaUrls[Math.min(activeMediaIndex, loopMediaUrls.length - 1)] ?? loop.cover;
-  const [muted, setMuted] = useState(getStoredVideoMuted);
   const [videoProgress, setVideoProgress] = useState(0);
   const [seeking, setSeeking] = useState(false);
   const [videoError, setVideoError] = useState(false);
@@ -3791,10 +3843,14 @@ function LoopScene({
   const [commentsPlusOpen, setCommentsPlusOpen] = useState(false);
   const [gifPanelOpen, setGifPanelOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
+  const [replyingToId, setReplyingToId] = useState<number | null>(null);
   const [commentReplies, setCommentReplies] = useState<
     Array<{
+      id: number;
+      replyToId?: number | null;
       content: string;
       createdAt?: string;
+      userId?: number;
       user: {
         username?: string;
         displayName?: string | null;
@@ -4661,31 +4717,44 @@ function LoopScene({
     }
   };
 
+  const requestVideoPlayback = (video: HTMLVideoElement) => {
+    void video.play().catch((error: unknown) => {
+      if (!video.isConnected || videoRef.current !== video || !active) return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setPaused(true);
+      if (!(error instanceof DOMException && error.name === "NotAllowedError")) {
+        console.warn("Loop video playback failed", error);
+      }
+    });
+  };
+
+  const toggleLoopPlayback = () => {
+    const video = videoRef.current;
+    if (!video) {
+      setPaused((value) => !value);
+      return;
+    }
+    if (video.paused) {
+      setPaused(false);
+      requestVideoPlayback(video);
+    } else {
+      setPaused(true);
+      video.pause();
+    }
+  };
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     setVideoError(false);
-    video.muted = muted;
     video.setAttribute("fetchpriority", active ? "high" : "auto");
     if (!active || paused) {
       video.pause();
       return;
     }
-    void video.play().catch((error: unknown) => {
-      if (!video.isConnected || videoRef.current !== video || !active || pausedRef.current) return;
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      if (!video.muted) {
-        video.muted = true;
-        setMuted(true);
-        void video.play().catch((retryError: unknown) => {
-          if (retryError instanceof DOMException && retryError.name === "AbortError") return;
-          console.warn("Loop video playback retry failed", retryError);
-        });
-        return;
-      }
-      console.warn("Loop video playback failed", error);
-    });
-  }, [active, paused, muted, activeMediaUrl]);
+    if (!video.paused) return;
+    requestVideoPlayback(video);
+  }, [active, paused, activeMediaUrl]);
 
   useEffect(() => {
     if (active) return undefined;
@@ -5187,41 +5256,35 @@ function LoopScene({
     }
   };
 
-  const submitComment = async () => {
+  const submitComment = async (): Promise<number | null> => {
     const content =
       commentText.trim() ||
       (commentMediaUrl
         ? `[${commentMediaUrl.startsWith("data:") ? "Fotoğraf" : "GIF"}]`
         : "");
     const photoId = loop.id >= 1000000 ? loop.id - 1000000 : loop.id;
-    if (!content || commentSending || photoId <= 0) return;
+    if (!content || commentSending || photoId <= 0) return null;
     setCommentSending(true);
     try {
       const response = await fetch(`/api/loop/photos/${photoId}/reply`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, replyToId: replyingToId }),
       });
       if (!response.ok) throw new Error("comment_failed");
+      const data = (await response.json()) as {
+        reply?: (typeof commentReplies)[number];
+      };
+      const newReply = data.reply;
+      if (!newReply) throw new Error("comment_response_missing_reply");
       setCommentText("");
       setReplyingTo(null);
+      setReplyingToId(null);
       setCommentMediaUrl(null);
       setCommentCount((value) => value + 1);
-      setCommentReplies((current) => [
-        ...current,
-        {
-          content,
-          createdAt: new Date().toISOString(),
-          user: user
-            ? {
-                username: user.username,
-                displayName: user.displayName,
-                avatarUrl: user.avatarUrl,
-              }
-            : null,
-        },
-      ]);
+      setCommentReplies((current) => [...current, newReply]);
+      return replyingToId;
     } finally {
       setCommentSending(false);
     }
@@ -5343,8 +5406,11 @@ function LoopScene({
         (
           data: {
             replies?: Array<{
+              id: number;
+              replyToId?: number | null;
               content: string;
               createdAt?: string;
+              userId?: number;
               user: {
                 username?: string;
                 displayName?: string | null;
@@ -5397,7 +5463,7 @@ function LoopScene({
               ref={videoRef}
               src={activeMediaUrl}
               className="loop-feed-video absolute inset-0 h-full w-full bg-black object-contain"
-              muted={muted}
+              muted={false}
               autoPlay={active}
               loop
               playsInline
@@ -5412,7 +5478,7 @@ function LoopScene({
               }}
               onLoadedData={() => {
                 if (active && !pausedRef.current)
-                  void videoRef.current?.play().catch(() => {});
+                  if (videoRef.current) requestVideoPlayback(videoRef.current);
                 if (stickerEditorOpen) {
                   setStickerFrameTime(videoRef.current?.currentTime ?? 0);
                   window.requestAnimationFrame(drawStickerFrame);
@@ -5423,7 +5489,7 @@ function LoopScene({
               }}
               onCanPlay={() => {
                 if (active && !pausedRef.current)
-                  void videoRef.current?.play().catch(() => {});
+                  if (videoRef.current) requestVideoPlayback(videoRef.current);
               }}
               onClick={(event) => {
                 event.stopPropagation();
@@ -5431,15 +5497,7 @@ function LoopScene({
                   speedHoldTriggeredRef.current = false;
                   return;
                 }
-                const video = videoRef.current;
-                if (!video) return;
-                if (video.paused) {
-                  setPaused(false);
-                  void video.play().catch(() => {});
-                } else {
-                  setPaused(true);
-                  video.pause();
-                }
+                toggleLoopPlayback();
               }}
               onPointerDown={handleSpeedHoldStart}
               onPointerUp={handleSpeedHoldEnd}
@@ -5538,7 +5596,7 @@ function LoopScene({
       <button
         type="button"
         aria-label={paused ? "Devam et" : "Duraklat"}
-        onClick={() => setPaused((value) => !value)}
+        onClick={toggleLoopPlayback}
         className="absolute inset-0 z-10 cursor-default"
       />
       {!liveConfirmOpen && !liveStudioOpen && !cameraOpen && <div
@@ -5592,9 +5650,16 @@ function LoopScene({
       </div>
       {paused && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-          <span className="rounded-full bg-black/35 p-5 text-white backdrop-blur-md">
-            <Play className="h-9 w-9 fill-white" />
-          </span>
+          <div className="flex flex-col items-center gap-2 text-white">
+            <span className="rounded-full bg-black/35 p-5 backdrop-blur-md">
+              <Play className="h-9 w-9 fill-white" />
+            </span>
+            {isVideoMediaUrl(activeMediaUrl) && (
+              <span className="rounded-full bg-black/50 px-3 py-1 text-xs font-semibold backdrop-blur-md">
+                Sesli oynatmak için dokun
+              </span>
+            )}
+          </div>
         </div>
       )}
       <div className="absolute right-1 top-[56%] z-30 flex -translate-y-1/2 flex-col items-center gap-3">
@@ -7058,8 +7123,15 @@ function LoopScene({
         onGifPick={setCommentMediaUrl}
         onSticker={() => setCommentText((value) => `${value}✨`)}
         onClearMedia={() => setCommentMediaUrl(null)}
-        onReply={(username) => {
+        replyingTo={replyingTo}
+        onCancelReply={() => {
+          setReplyingTo(null);
+          setReplyingToId(null);
+          setCommentText("");
+        }}
+        onReply={(replyToId, username) => {
           setReplyingTo(username);
+          setReplyingToId(replyToId);
           setCommentText(`@${username} `);
         }}
       />
