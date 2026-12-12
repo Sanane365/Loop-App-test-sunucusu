@@ -1,6 +1,6 @@
 {
   "buildCommand": "pnpm --filter @workspace/loop-app build",
-  "outputDirectory": "dist/public",
+  "outputDirectory": "artifacts/loop-app/dist/public",
   "rewrites": [
     {
       "source": "/api/:path*",
