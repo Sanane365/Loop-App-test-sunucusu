@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { db, ensureMessageLikesTable } from "@workspace/db";
 import { directMessagesTable, usersTable, dmGroupsTable, dmGroupMembersTable, dmGroupMessagesTable } from "@workspace/db";
 import { eq, or, and, asc, desc, gt, sql, inArray } from "drizzle-orm";
@@ -40,27 +40,36 @@ const dmRequestsReady = db.execute(sql`
 
 
 const ensureDmContactNamesTable = Promise.resolve();
-export const ensureDmStickersTable = db.execute(sql`
-    CREATE TABLE IF NOT EXISTS dm_stickers (
-      id serial PRIMARY KEY,
-      creator_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name text NOT NULL,
-      media_url text NOT NULL,
-      source_media_url text,
-      design_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-      created_at timestamp NOT NULL DEFAULT now()
-    )
-  `).then(() => db.execute(sql`
-    CREATE TABLE IF NOT EXISTS dm_sticker_favorites (
-      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      sticker_id integer NOT NULL REFERENCES dm_stickers(id) ON DELETE CASCADE,
-      created_at timestamp NOT NULL DEFAULT now(),
-      PRIMARY KEY (user_id, sticker_id)
-    )
-  `)).then(() => Promise.all([
-    db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS source_media_url text`),
-    db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS design_data jsonb NOT NULL DEFAULT '{}'::jsonb`),
-  ]));
+let dmStickersTableReady: Promise<unknown> | null = null;
+export function ensureDmStickersTable() {
+  if (!dmStickersTableReady) {
+    dmStickersTableReady = db.execute(sql`
+      CREATE TABLE IF NOT EXISTS dm_stickers (
+        id serial PRIMARY KEY,
+        creator_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        media_url text NOT NULL,
+        source_media_url text,
+        design_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `).then(() => db.execute(sql`
+      CREATE TABLE IF NOT EXISTS dm_sticker_favorites (
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sticker_id integer NOT NULL REFERENCES dm_stickers(id) ON DELETE CASCADE,
+        created_at timestamp NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, sticker_id)
+      )
+    `)).then(() => Promise.all([
+      db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS source_media_url text`),
+      db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS design_data jsonb NOT NULL DEFAULT '{}'::jsonb`),
+    ])).catch(error => {
+      dmStickersTableReady = null;
+      throw error;
+    });
+  }
+  return dmStickersTableReady;
+}
 
 interface MessageLikeData {
   likeCount: number;
@@ -143,6 +152,7 @@ type StickerDesignData = {
   background: string;
   textColor: string;
   fontSize: number;
+  rotation: number;
   textX: number;
   textY: number;
 };
@@ -162,6 +172,7 @@ function parseStickerDesign(value: unknown): StickerDesignData | null {
   const background = typeof design.background === "string" ? design.background : "transparent";
   const textColor = typeof design.textColor === "string" ? design.textColor : "#ffffff";
   const fontSize = Number(design.fontSize ?? 42);
+  const rotation = Number(design.rotation ?? 0);
   const textX = Number(design.textX ?? 256);
   const textY = Number(design.textY ?? 315);
   if (
@@ -169,10 +180,11 @@ function parseStickerDesign(value: unknown): StickerDesignData | null {
     (background !== "transparent" && !/^#[0-9a-f]{6}$/i.test(background)) ||
     !/^#[0-9a-f]{6}$/i.test(textColor) ||
     !Number.isFinite(fontSize) || fontSize < 18 || fontSize > 64 ||
+    !Number.isFinite(rotation) || rotation < 0 || rotation > 360 ||
     !Number.isFinite(textX) || textX < 0 || textX > 512 ||
     !Number.isFinite(textY) || textY < 0 || textY > 512
   ) return null;
-  return { text, emoji, background, textColor, fontSize, textX, textY };
+  return { text, emoji, background, textColor, fontSize, rotation, textX, textY };
 }
 
 function getStickerUploadFiles(req: { files?: unknown }) {
@@ -183,6 +195,31 @@ function getStickerUploadFiles(req: { files?: unknown }) {
     all: Object.values(files ?? {}).flat(),
   };
 }
+
+const handleStickerUpload: RequestHandler = (req, res, next) => {
+  stickerUploadFields(req, res, error => {
+    if (!error) {
+      next();
+      return;
+    }
+
+    req.log.warn({ err: error }, "Sticker upload failed");
+    if (error instanceof multer.MulterError) {
+      const message = error.code === "LIMIT_FILE_SIZE"
+        ? "Görseller 8 MB'dan küçük olmalı."
+        : error.code === "LIMIT_FILE_COUNT"
+          ? "En fazla iki görsel yükleyebilirsiniz."
+          : "Sticker görseli yüklenemedi.";
+      res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: message });
+      return;
+    }
+    if (error instanceof Error && error.message === "Sticker yalnızca PNG, JPG, WebP veya GIF olabilir") {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    res.status(500).json({ error: "Görsel yüklenemedi. Lütfen tekrar deneyin." });
+  });
+};
 
 async function removeStickerUpload(file: Express.Multer.File) {
   await fs.promises.rm(file.path, { force: true });
@@ -941,7 +978,7 @@ router.post("/dm/instant-shares/:shareId/reply", requireAuth, async (req, res) =
 
 router.get("/dm/stickers", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const mineOnly = req.query["mine"] === "true";
     const result = await db.execute(sql`
       SELECT sticker.id, sticker.creator_id AS "creatorId", sticker.name, sticker.media_url AS "mediaUrl",
@@ -962,7 +999,7 @@ router.get("/dm/stickers", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/dm/stickers", requireAuth, stickerUploadFields, async (req, res) => {
+router.post("/dm/stickers", requireAuth, handleStickerUpload, async (req, res) => {
   const files = getStickerUploadFiles(req);
   const cleanupUploads = async () => {
     await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
@@ -987,7 +1024,7 @@ router.post("/dm/stickers", requireAuth, stickerUploadFields, async (req, res) =
       res.status(400).json({ error: "Sticker tasarımı geçersiz" });
       return;
     }
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const mediaUrl = `/api/uploads/${files.sticker.filename}`;
     const sourceMediaUrl = files.source ? `/api/uploads/${files.source.filename}` : null;
     const result = await db.execute(sql`
@@ -1004,7 +1041,7 @@ router.post("/dm/stickers", requireAuth, stickerUploadFields, async (req, res) =
   }
 });
 
-router.patch("/dm/stickers/:stickerId", requireAuth, stickerUploadFields, async (req, res) => {
+router.patch("/dm/stickers/:stickerId", requireAuth, handleStickerUpload, async (req, res) => {
   const files = getStickerUploadFiles(req);
   const cleanupUploads = async () => {
     await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
@@ -1020,7 +1057,7 @@ router.patch("/dm/stickers/:stickerId", requireAuth, stickerUploadFields, async 
       res.status(400).json({ error: "Sticker bilgileri geçersiz" });
       return;
     }
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const existing = await db.execute(sql`
       SELECT media_url AS "mediaUrl", source_media_url AS "sourceMediaUrl", design_data AS "designData"
       FROM dm_stickers
@@ -1071,7 +1108,7 @@ router.patch("/dm/stickers/:stickerId", requireAuth, stickerUploadFields, async 
 
 router.post("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerId = Number(req.params["stickerId"]);
     if (!Number.isInteger(stickerId) || stickerId <= 0) { res.status(400).json({ error: "Sticker numarası geçersiz" }); return; }
     const result = await db.execute(sql`
@@ -1093,7 +1130,7 @@ router.post("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) =>
 
 router.delete("/dm/stickers/:stickerId/favorite", requireAuth, async (req, res) => {
   try {
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerId = Number(req.params["stickerId"]);
     if (!Number.isInteger(stickerId) || stickerId <= 0) { res.status(400).json({ error: "Sticker numarası geçersiz" }); return; }
     await db.execute(sql`
@@ -1650,7 +1687,7 @@ router.post("/dm/:userId/stickers", requireAuth, async (req, res) => {
     }
     const accessError = await getDmAccessError(senderId, receiverId);
     if (accessError) { res.status(accessError.status).json({ error: accessError.error }); return; }
-    await ensureDmStickersTable;
+    await ensureDmStickersTable();
     const stickerRows = await db.execute(sql`
       SELECT id, name, media_url AS "mediaUrl" FROM dm_stickers WHERE id = ${stickerId} LIMIT 1
     `);

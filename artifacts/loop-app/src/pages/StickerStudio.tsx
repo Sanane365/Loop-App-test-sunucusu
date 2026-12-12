@@ -22,6 +22,7 @@ type StickerDesign = {
   background: string;
   textColor: string;
   fontSize: number;
+  rotation: number;
   textX: number;
   textY: number;
 };
@@ -110,6 +111,7 @@ export default function StickerStudio() {
   const [background, setBackground] = useState("transparent");
   const [textColor, setTextColor] = useState("#ffffff");
   const [fontSize, setFontSize] = useState(42);
+  const [rotation, setRotation] = useState(0);
   const [textPosition, setTextPosition] = useState({ x: 256, y: 315 });
   const [textSelected, setTextSelected] = useState(false);
   const [selectionBounds, setSelectionBounds] = useState<TextBounds | null>(null);
@@ -217,7 +219,7 @@ export default function StickerStudio() {
         context.fillText(emoji.trim(), 256, text.trim() ? 175 : 256, 360);
       }
 
-      const textLayout = getStickerTextLayout(context, text, fontSize, textPosition.x, textPosition.y);
+      const textLayout = getStickerTextLayout(context, text, fontSize, 0, 0);
       textBoundsRef.current = textLayout
         ? {
           left: textLayout.left - 10,
@@ -228,6 +230,9 @@ export default function StickerStudio() {
         : null;
       setSelectionBounds(textSelected ? textBoundsRef.current : null);
       if (textLayout) {
+        context.save();
+        context.translate(textPosition.x, textPosition.y);
+        context.rotate((rotation * Math.PI) / 180);
         context.font = `700 ${textLayout.fontSize}px "Trebuchet MS", "Segoe UI", sans-serif`;
         context.lineWidth = Math.max(4, textLayout.fontSize * 0.12);
         context.lineJoin = "round";
@@ -235,15 +240,16 @@ export default function StickerStudio() {
         context.fillStyle = textColor;
         textLayout.lines.forEach((lineText, index) => {
           const lineY = textLayout.firstY + index * textLayout.lineHeight;
-          context.strokeText(lineText, textPosition.x, lineY, 390);
-          context.fillText(lineText, textPosition.x, lineY, 390);
+          context.strokeText(lineText, 0, lineY, 390);
+          context.fillText(lineText, 0, lineY, 390);
         });
+        context.restore();
       }
       context.shadowBlur = 0;
     };
 
     drawSticker(previewImageRef.current ?? undefined);
-  }, [background, emoji, fontSize, imageReady, imageUrl, text, textColor, textPosition, textSelected]);
+  }, [background, emoji, fontSize, imageReady, imageUrl, rotation, text, textColor, textPosition, textSelected]);
 
   const getCanvasPoint = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -261,14 +267,21 @@ export default function StickerStudio() {
     const point = getCanvasPoint(event);
     const bounds = textBoundsRef.current;
     if (!point || !bounds) return;
+    const radians = (rotation * Math.PI) / 180;
+    const deltaX = point.x - textPosition.x;
+    const deltaY = point.y - textPosition.y;
+    const localPoint = {
+      x: textPosition.x + deltaX * Math.cos(radians) + deltaY * Math.sin(radians),
+      y: textPosition.y - deltaX * Math.sin(radians) + deltaY * Math.cos(radians),
+    };
 
     const overResizeHandle = textSelected &&
-      point.x >= bounds.left + bounds.width - 32 &&
-      point.y >= bounds.top + bounds.height - 32 &&
-      point.x <= bounds.left + bounds.width + 8 &&
-      point.y <= bounds.top + bounds.height + 8;
-    const overText = point.x >= bounds.left && point.x <= bounds.left + bounds.width &&
-      point.y >= bounds.top && point.y <= bounds.top + bounds.height;
+      localPoint.x >= bounds.left + bounds.width - 32 &&
+      localPoint.y >= bounds.top + bounds.height - 32 &&
+      localPoint.x <= bounds.left + bounds.width + 8 &&
+      localPoint.y <= bounds.top + bounds.height + 8;
+    const overText = localPoint.x >= bounds.left && localPoint.x <= bounds.left + bounds.width &&
+      localPoint.y >= bounds.top && localPoint.y <= bounds.top + bounds.height;
     if (!overResizeHandle && !overText) {
       setTextSelected(false);
       return;
@@ -301,7 +314,10 @@ export default function StickerStudio() {
         y: Math.round(Math.max(0, Math.min(512, drag.textY + deltaY))),
       });
     } else {
-      setFontSize(Math.round(Math.max(18, Math.min(64, drag.fontSize + (deltaX + deltaY) / 4))));
+      const radians = (rotation * Math.PI) / 180;
+      const localDeltaX = deltaX * Math.cos(radians) + deltaY * Math.sin(radians);
+      const localDeltaY = -deltaX * Math.sin(radians) + deltaY * Math.cos(radians);
+      setFontSize(Math.round(Math.max(18, Math.min(64, drag.fontSize + (localDeltaX + localDeltaY) / 4))));
     }
   };
 
@@ -321,6 +337,7 @@ export default function StickerStudio() {
     setBackground(design.background ?? "transparent");
     setTextColor(design.textColor ?? "#ffffff");
     setFontSize(design.fontSize ?? 42);
+    setRotation(design.rotation ?? 0);
     setTextPosition({ x: design.textX ?? 256, y: design.textY ?? 315 });
     setTextSelected(false);
     setImageFile(null);
@@ -337,6 +354,7 @@ export default function StickerStudio() {
     setBackground("transparent");
     setTextColor("#ffffff");
     setFontSize(42);
+    setRotation(0);
     setTextPosition({ x: 256, y: 315 });
     setTextSelected(false);
     setImageFile(null);
@@ -373,6 +391,7 @@ export default function StickerStudio() {
         background,
         textColor,
         fontSize,
+        rotation,
         textX: textPosition.x,
         textY: textPosition.y,
       }));
@@ -387,7 +406,7 @@ export default function StickerStudio() {
         },
       );
       const result = await response.json().catch(() => null) as (SavedSticker & { error?: string }) | null;
-      if (!response.ok) throw new Error(result?.error || "Sticker kaydedilemedi.");
+      if (!response.ok) throw new Error(result?.error || `Sticker kaydedilemedi (HTTP ${response.status}).`);
       if (!result || typeof result.id !== "number") throw new Error("Sunucudan geçersiz sticker yanıtı alındı.");
       setSelectedStickerId(result.id);
       setStickers(current => selectedStickerId
@@ -494,6 +513,23 @@ export default function StickerStudio() {
                 style={{ touchAction: "pan-x" }}
               />
             </div>
+            <div>
+              <label htmlFor="sticker-rotation" className="mb-1.5 flex items-center justify-between text-sm font-semibold">
+                Yazı açısı <span className="text-xs font-normal text-muted-foreground">{rotation}°</span>
+              </label>
+              <input
+                id="sticker-rotation"
+                aria-label="Yazı açısı"
+                type="range"
+                min={0}
+                max={360}
+                step={1}
+                value={rotation}
+                onChange={event => setRotation(Number(event.currentTarget.value))}
+                className="h-9 w-full cursor-pointer accent-primary"
+                style={{ touchAction: "pan-x" }}
+              />
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label htmlFor="sticker-text-x" className="space-y-1 text-xs font-medium">
                 <span className="flex justify-between">Yatay konum <span className="text-muted-foreground">{textPosition.x}</span></span>
@@ -567,10 +603,12 @@ export default function StickerStudio() {
                     aria-hidden="true"
                     className="pointer-events-none absolute rounded-sm border-2 border-primary"
                     style={{
-                      left: `${(selectionBounds.left / 512) * 100}%`,
-                      top: `${(selectionBounds.top / 512) * 100}%`,
+                      left: `${((textPosition.x + selectionBounds.left) / 512) * 100}%`,
+                      top: `${((textPosition.y + selectionBounds.top) / 512) * 100}%`,
                       width: `${(selectionBounds.width / 512) * 100}%`,
                       height: `${(selectionBounds.height / 512) * 100}%`,
+                      transform: `rotate(${rotation}deg)`,
+                      transformOrigin: "center",
                     }}
                   >
                     <span className="absolute -bottom-2 -right-2 h-4 w-4 rounded-full border-2 border-white bg-primary shadow" />

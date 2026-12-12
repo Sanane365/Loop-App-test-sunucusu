@@ -27,7 +27,7 @@ Promise.all([
   loopMetadataMigration,
   profileIntroVideoSchemaMigration,
   ensureMessageLikesTable(),
-  ensureDmStickersTable,
+  ensureDmStickersTable(),
   ensureEmblemAssetsTable(),
   ensureQuestionsTables(),
 ])
