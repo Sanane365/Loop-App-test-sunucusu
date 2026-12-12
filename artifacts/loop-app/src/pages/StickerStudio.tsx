@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link } from "wouter";
 import { ImagePlus, Loader2, Palette, Save, Sparkles, X } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
@@ -16,32 +16,106 @@ const stickerBackgrounds = [
   { label: "Beyaz", value: "#ffffff" },
 ];
 
+type StickerDesign = {
+  text: string;
+  emoji: string;
+  background: string;
+  textColor: string;
+  fontSize: number;
+  textX: number;
+  textY: number;
+};
+
+type SavedSticker = {
+  id: number;
+  creatorId: number;
+  name: string;
+  mediaUrl: string;
+  sourceMediaUrl: string | null;
+  designData: Partial<StickerDesign> | null;
+};
+
 export default function StickerStudio() {
   const { user } = useAuth();
   const { toast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const previewImageRef = useRef<HTMLImageElement | null>(null);
+  const dragPointerIdRef = useRef<number | null>(null);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [emoji, setEmoji] = useState("✨");
   const [background, setBackground] = useState("transparent");
   const [textColor, setTextColor] = useState("#ffffff");
   const [fontSize, setFontSize] = useState(42);
+  const [textPosition, setTextPosition] = useState({ x: 256, y: 315 });
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [savedSourceUrl, setSavedSourceUrl] = useState<string | null>(null);
+  const [clearSourceImage, setClearSourceImage] = useState(false);
+  const [selectedStickerId, setSelectedStickerId] = useState<number | null>(null);
+  const [stickers, setStickers] = useState<SavedSticker[]>([]);
+  const [stickersLoading, setStickersLoading] = useState(false);
+  const [imageReady, setImageReady] = useState(true);
   const [previewError, setPreviewError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
+  const imageUrl = uploadedImageUrl ?? savedSourceUrl;
 
   useEffect(() => {
     if (!imageFile) {
-      setImageUrl(null);
+      setUploadedImageUrl(null);
       return;
     }
     const url = URL.createObjectURL(imageFile);
-    setImageUrl(url);
+    setUploadedImageUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [imageFile]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    setStickersLoading(true);
+    fetch("/api/dm/stickers?mine=true", { credentials: "include", cache: "no-store" })
+      .then(async response => {
+        const result = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(result?.error || "Stickerlar yüklenemedi.");
+        if (!Array.isArray(result)) throw new Error("Sticker listesi geçersiz.");
+        return result as SavedSticker[];
+      })
+      .then(result => { if (active) setStickers(result); })
+      .catch(error => {
+        if (active) toast({ title: error instanceof Error ? error.message : "Stickerlar yüklenemedi.", variant: "destructive" });
+      })
+      .finally(() => { if (active) setStickersLoading(false); });
+    return () => { active = false; };
+  }, [toast, user?.id]);
+
+  useEffect(() => {
+    previewImageRef.current = null;
+    if (!imageUrl) {
+      setImageReady(true);
+      setPreviewError("");
+      return;
+    }
+
+    let active = true;
+    setImageReady(false);
+    setPreviewError("");
+    const image = new Image();
+    image.onload = () => {
+      if (!active) return;
+      previewImageRef.current = image;
+      setImageReady(true);
+    };
+    image.onerror = () => {
+      if (!active) return;
+      setPreviewError("Seçilen görsel önizlemede açılamadı.");
+      setImageReady(true);
+    };
+    image.src = imageUrl;
+    return () => { active = false; };
+  }, [imageUrl]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -50,9 +124,8 @@ export default function StickerStudio() {
       setPreviewError("Sticker önizlemesi başlatılamadı.");
       return;
     }
+    if (imageUrl && !imageReady) return;
 
-    setPreviewError("");
-    let cancelled = false;
     const drawSticker = (image?: HTMLImageElement) => {
       context.clearRect(0, 0, canvas.width, canvas.height);
       if (background !== "transparent") {
@@ -106,35 +179,84 @@ export default function StickerStudio() {
         }
 
         const lineHeight = drawFontSize * 1.12;
-        const centerY = emoji.trim() ? 315 : 256;
-        const firstY = centerY - ((lines.length - 1) * lineHeight) / 2;
+        const firstY = textPosition.y - ((lines.length - 1) * lineHeight) / 2;
         context.lineWidth = Math.max(4, drawFontSize * 0.12);
         context.lineJoin = "round";
         context.strokeStyle = "rgba(0,0,0,0.68)";
         context.fillStyle = textColor;
         lines.slice(0, 5).forEach((lineText, index) => {
           const y = firstY + index * lineHeight;
-          context.strokeText(lineText, 256, y, 390);
-          context.fillText(lineText, 256, y, 390);
+          context.strokeText(lineText, textPosition.x, y, 390);
+          context.fillText(lineText, textPosition.x, y, 390);
         });
       }
       context.shadowBlur = 0;
     };
 
-    if (imageUrl) {
-      const image = new Image();
-      image.onload = () => { if (!cancelled) drawSticker(image); };
-      image.onerror = () => {
-        if (cancelled) return;
-        setPreviewError("Seçilen görsel önizlemede açılamadı.");
-        drawSticker();
-      };
-      image.src = imageUrl;
-    } else {
-      drawSticker();
+    drawSticker(previewImageRef.current ?? undefined);
+  }, [background, emoji, fontSize, imageReady, imageUrl, text, textColor, textPosition]);
+
+  const updateTextPosition = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const bounds = canvas.getBoundingClientRect();
+    setTextPosition({
+      x: Math.round(Math.max(0, Math.min(512, ((event.clientX - bounds.left) / bounds.width) * 512))),
+      y: Math.round(Math.max(0, Math.min(512, ((event.clientY - bounds.top) / bounds.height) * 512))),
+    });
+  };
+
+  const startTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!text.trim()) return;
+    event.preventDefault();
+    dragPointerIdRef.current = event.pointerId;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    updateTextPosition(event);
+  };
+
+  const moveTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (dragPointerIdRef.current !== event.pointerId) return;
+    event.preventDefault();
+    updateTextPosition(event);
+  };
+
+  const finishTextDrag = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (dragPointerIdRef.current === event.pointerId) {
+      dragPointerIdRef.current = null;
     }
-    return () => { cancelled = true; };
-  }, [background, emoji, fontSize, imageUrl, text, textColor]);
+  };
+
+  const editSticker = (sticker: SavedSticker) => {
+    const design = sticker.designData ?? {};
+    const hasDesign = Object.keys(design).length > 0;
+    setSelectedStickerId(sticker.id);
+    setName(sticker.name);
+    setText(design.text ?? "");
+    setEmoji(hasDesign ? design.emoji ?? "" : "");
+    setBackground(design.background ?? "transparent");
+    setTextColor(design.textColor ?? "#ffffff");
+    setFontSize(design.fontSize ?? 42);
+    setTextPosition({ x: design.textX ?? 256, y: design.textY ?? 315 });
+    setImageFile(null);
+    setSavedSourceUrl(sticker.sourceMediaUrl || (!hasDesign ? sticker.mediaUrl : null));
+    setClearSourceImage(false);
+    setSaveStatus(`“${sticker.name}” düzenleniyor.`);
+  };
+
+  const startNewSticker = () => {
+    setSelectedStickerId(null);
+    setName("");
+    setText("");
+    setEmoji("✨");
+    setBackground("transparent");
+    setTextColor("#ffffff");
+    setFontSize(42);
+    setTextPosition({ x: 256, y: 315 });
+    setImageFile(null);
+    setSavedSourceUrl(null);
+    setClearSourceImage(false);
+    setSaveStatus("");
+  };
 
   const saveSticker = async () => {
     if (!user) return;
@@ -158,15 +280,37 @@ export default function StickerStudio() {
       const formData = new FormData();
       formData.append("file", blob, `${stickerName.slice(0, 50)}.png`);
       formData.append("name", stickerName);
-      const response = await fetch("/api/dm/stickers", {
-        method: "POST",
+      formData.append("design", JSON.stringify({
+        text,
+        emoji,
+        background,
+        textColor,
+        fontSize,
+        textX: textPosition.x,
+        textY: textPosition.y,
+      }));
+      formData.append("clearSource", String(clearSourceImage));
+      if (imageFile) formData.append("sourceFile", imageFile, imageFile.name);
+      const response = await fetch(
+        selectedStickerId ? `/api/dm/stickers/${selectedStickerId}` : "/api/dm/stickers",
+        {
+        method: selectedStickerId ? "PATCH" : "POST",
         body: formData,
         credentials: "include",
-      });
-      const result = await response.json().catch(() => null) as { error?: string } | null;
+        },
+      );
+      const result = await response.json().catch(() => null) as (SavedSticker & { error?: string }) | null;
       if (!response.ok) throw new Error(result?.error || "Sticker kaydedilemedi.");
-      setSaveStatus("Sticker DM sticker koleksiyonuna eklendi.");
-      toast({ title: "Sticker koleksiyonuna eklendi." });
+      if (!result || typeof result.id !== "number") throw new Error("Sunucudan geçersiz sticker yanıtı alındı.");
+      setSelectedStickerId(result.id);
+      setStickers(current => selectedStickerId
+        ? current.map(sticker => sticker.id === result.id ? result : sticker)
+        : [result, ...current]);
+      setImageFile(null);
+      setSavedSourceUrl(result.sourceMediaUrl || null);
+      setClearSourceImage(false);
+      setSaveStatus(selectedStickerId ? "Sticker güncellendi." : "Sticker DM koleksiyonuna eklendi.");
+      toast({ title: selectedStickerId ? "Sticker güncellendi." : "Sticker koleksiyonuna eklendi." });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Sticker kaydedilemedi.";
       toast({ title: message, variant: "destructive" });
@@ -250,7 +394,28 @@ export default function StickerStudio() {
               <label htmlFor="sticker-size" className="mb-1.5 flex items-center justify-between text-sm font-semibold">
                 Yazı boyutu <span className="text-xs font-normal text-muted-foreground">{fontSize}px</span>
               </label>
-              <Input id="sticker-size" type="range" min={28} max={64} value={fontSize} onChange={event => setFontSize(Number(event.target.value))} className="cursor-pointer" />
+              <input
+                id="sticker-size"
+                aria-label="Yazı boyutu"
+                type="range"
+                min={28}
+                max={64}
+                step={1}
+                value={fontSize}
+                onChange={event => setFontSize(Number(event.currentTarget.value))}
+                className="h-9 w-full cursor-pointer accent-primary"
+                style={{ touchAction: "pan-x" }}
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label htmlFor="sticker-text-x" className="space-y-1 text-xs font-medium">
+                <span className="flex justify-between">Yatay konum <span className="text-muted-foreground">{textPosition.x}</span></span>
+                <input id="sticker-text-x" type="range" min={0} max={512} step={1} value={textPosition.x} onChange={event => setTextPosition(position => ({ ...position, x: Number(event.currentTarget.value) }))} className="h-8 w-full cursor-pointer accent-primary" style={{ touchAction: "pan-x" }} />
+              </label>
+              <label htmlFor="sticker-text-y" className="space-y-1 text-xs font-medium">
+                <span className="flex justify-between">Dikey konum <span className="text-muted-foreground">{textPosition.y}</span></span>
+                <input id="sticker-text-y" type="range" min={0} max={512} step={1} value={textPosition.y} onChange={event => setTextPosition(position => ({ ...position, y: Number(event.currentTarget.value) }))} className="h-8 w-full cursor-pointer accent-primary" style={{ touchAction: "pan-x" }} />
+              </label>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -263,6 +428,8 @@ export default function StickerStudio() {
                   if (file && file.size > 8 * 1024 * 1024) {
                     toast({ title: "Görsel 8 MB'dan küçük olmalı.", variant: "destructive" });
                   } else {
+                    setSavedSourceUrl(null);
+                    setClearSourceImage(false);
                     setImageFile(file ?? null);
                   }
                   event.target.value = "";
@@ -271,15 +438,19 @@ export default function StickerStudio() {
               <Button type="button" variant="outline" onClick={() => imageInputRef.current?.click()}>
                 <ImagePlus className="h-4 w-4" /> Görsel ekle
               </Button>
-              {imageFile && (
-                <Button type="button" variant="ghost" size="sm" onClick={() => setImageFile(null)}>
+              {imageFile || imageUrl ? (
+                <Button type="button" variant="ghost" size="sm" onClick={() => {
+                  setImageFile(null);
+                  setSavedSourceUrl(null);
+                  setClearSourceImage(Boolean(selectedStickerId));
+                }}>
                   <X className="h-4 w-4" /> Görseli kaldır
                 </Button>
-              )}
+              ) : null}
             </div>
             <Button className="w-full" onClick={() => void saveSticker()} disabled={saving || !name.trim() || Boolean(previewError)}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              {saving ? "Kaydediliyor..." : "Sticker’ı kaydet"}
+              {saving ? "Kaydediliyor..." : selectedStickerId ? "Değişiklikleri kaydet" : "Sticker’ı kaydet"}
             </Button>
             <p role="status" aria-live="polite" className="min-h-5 text-center text-xs text-muted-foreground">{saveStatus}</p>
           </section>
@@ -290,12 +461,59 @@ export default function StickerStudio() {
               className="w-full max-w-[360px] border border-border p-3"
               style={{ background: "conic-gradient(#e5e7eb 25%, white 0 50%, #e5e7eb 0 75%, white 0) 0 / 20px 20px" }}
             >
-              <canvas ref={canvasRef} width={512} height={512} aria-label="Tasarlanan sticker önizlemesi" className="block h-auto w-full" />
+              <canvas
+                ref={canvasRef}
+                width={512}
+                height={512}
+                aria-label={text.trim() ? "Yazıyı sürükleyerek konumlandır" : "Tasarlanan sticker önizlemesi"}
+                className={`block h-auto w-full ${text.trim() ? "cursor-grab active:cursor-grabbing" : ""}`}
+                style={{ touchAction: text.trim() ? "none" : "auto" }}
+                onPointerDown={startTextDrag}
+                onPointerMove={moveTextDrag}
+                onPointerUp={finishTextDrag}
+                onPointerCancel={finishTextDrag}
+                onLostPointerCapture={finishTextDrag}
+              />
             </div>
             {previewError && <p role="alert" className="text-center text-sm text-destructive">{previewError}</p>}
-            <p className="text-center text-xs text-muted-foreground">Şeffaf arka planla PNG olarak kaydedilir.</p>
+            <p className="text-center text-xs text-muted-foreground">
+              {text.trim() ? "Yazıyı önizleme alanında sürükleyin veya X/Y çubuklarıyla konumlandırın." : "Şeffaf arka planla PNG olarak kaydedilir."}
+            </p>
           </section>
         </div>
+
+        <section className="space-y-3 rounded-2xl border border-border bg-card p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-bold">Kayıtlı stickerlarım</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Bir stickerı seçerek düzenleyebilirsiniz.</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={startNewSticker}>Yeni sticker</Button>
+          </div>
+          {stickersLoading ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Stickerlar yükleniyor...</p>
+          ) : stickers.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Henüz tasarladığınız sticker yok.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {stickers.map(sticker => (
+                <button
+                  key={sticker.id}
+                  type="button"
+                  onClick={() => editSticker(sticker)}
+                  aria-pressed={selectedStickerId === sticker.id}
+                  className={`overflow-hidden rounded-xl border text-left transition hover:border-primary ${selectedStickerId === sticker.id ? "border-primary ring-2 ring-primary/20" : "border-border"}`}
+                >
+                  <span className="block aspect-square p-2" style={{ background: "conic-gradient(#e5e7eb 25%, white 0 50%, #e5e7eb 0 75%, white 0) 0 / 16px 16px" }}>
+                    <img src={sticker.mediaUrl} alt="" loading="lazy" className="h-full w-full object-contain" />
+                  </span>
+                  <span className="block truncate px-2 pt-2 text-xs font-semibold">{sticker.name}</span>
+                  <span className="block px-2 pb-2 pt-1 text-[11px] text-primary">Düzenle</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </AppLayout>
   );

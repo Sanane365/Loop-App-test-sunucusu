@@ -46,6 +46,8 @@ export const ensureDmStickersTable = db.execute(sql`
       creator_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name text NOT NULL,
       media_url text NOT NULL,
+      source_media_url text,
+      design_data jsonb NOT NULL DEFAULT '{}'::jsonb,
       created_at timestamp NOT NULL DEFAULT now()
     )
   `).then(() => db.execute(sql`
@@ -55,7 +57,10 @@ export const ensureDmStickersTable = db.execute(sql`
       created_at timestamp NOT NULL DEFAULT now(),
       PRIMARY KEY (user_id, sticker_id)
     )
-  `));
+  `)).then(() => Promise.all([
+    db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS source_media_url text`),
+    db.execute(sql`ALTER TABLE dm_stickers ADD COLUMN IF NOT EXISTS design_data jsonb NOT NULL DEFAULT '{}'::jsonb`),
+  ]));
 
 interface MessageLikeData {
   likeCount: number;
@@ -118,7 +123,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } });
 const stickerUpload = multer({
   storage,
-  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 8 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, callback) => {
     if (["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.mimetype)) {
       callback(null, true);
@@ -127,6 +132,73 @@ const stickerUpload = multer({
     callback(new Error("Sticker yalnızca PNG, JPG, WebP veya GIF olabilir"));
   },
 });
+const stickerUploadFields = stickerUpload.fields([
+  { name: "file", maxCount: 1 },
+  { name: "sourceFile", maxCount: 1 },
+]);
+
+type StickerDesignData = {
+  text: string;
+  emoji: string;
+  background: string;
+  textColor: string;
+  fontSize: number;
+  textX: number;
+  textY: number;
+};
+
+function parseStickerDesign(value: unknown): StickerDesignData | null {
+  if (typeof value !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const design = parsed as Record<string, unknown>;
+  const text = typeof design.text === "string" ? design.text : "";
+  const emoji = typeof design.emoji === "string" ? design.emoji : "";
+  const background = typeof design.background === "string" ? design.background : "transparent";
+  const textColor = typeof design.textColor === "string" ? design.textColor : "#ffffff";
+  const fontSize = Number(design.fontSize ?? 42);
+  const textX = Number(design.textX ?? 256);
+  const textY = Number(design.textY ?? 315);
+  if (
+    text.length > 90 || emoji.length > 12 ||
+    (background !== "transparent" && !/^#[0-9a-f]{6}$/i.test(background)) ||
+    !/^#[0-9a-f]{6}$/i.test(textColor) ||
+    !Number.isFinite(fontSize) || fontSize < 18 || fontSize > 64 ||
+    !Number.isFinite(textX) || textX < 0 || textX > 512 ||
+    !Number.isFinite(textY) || textY < 0 || textY > 512
+  ) return null;
+  return { text, emoji, background, textColor, fontSize, textX, textY };
+}
+
+function getStickerUploadFiles(req: { files?: unknown }) {
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  return {
+    sticker: files?.["file"]?.[0],
+    source: files?.["sourceFile"]?.[0],
+    all: Object.values(files ?? {}).flat(),
+  };
+}
+
+async function removeStickerUpload(file: Express.Multer.File) {
+  await fs.promises.rm(file.path, { force: true });
+}
+
+async function removeStoredStickerMedia(mediaUrl: unknown, logError: (error: unknown) => void) {
+  const prefix = "/api/uploads/";
+  if (typeof mediaUrl !== "string" || !mediaUrl.startsWith(prefix)) return;
+  const fileName = mediaUrl.slice(prefix.length);
+  if (!fileName || path.basename(fileName) !== fileName) return;
+  try {
+    await fs.promises.rm(path.join(uploadDir, fileName), { force: true });
+  } catch (error) {
+    logError(error);
+  }
+}
 const instantShareUpload = multer({
   storage,
   limits: { fileSize: 20 * 1024 * 1024, files: 1 },
@@ -870,12 +942,15 @@ router.post("/dm/instant-shares/:shareId/reply", requireAuth, async (req, res) =
 router.get("/dm/stickers", requireAuth, async (req, res) => {
   try {
     await ensureDmStickersTable;
+    const mineOnly = req.query["mine"] === "true";
     const result = await db.execute(sql`
       SELECT sticker.id, sticker.creator_id AS "creatorId", sticker.name, sticker.media_url AS "mediaUrl",
+        sticker.source_media_url AS "sourceMediaUrl", sticker.design_data AS "designData",
         sticker.created_at AS "createdAt", (favorite.user_id IS NOT NULL) AS "isFavorite"
       FROM dm_stickers sticker
       LEFT JOIN dm_sticker_favorites favorite
         ON favorite.sticker_id = sticker.id AND favorite.user_id = ${req.user!.id}
+      ${mineOnly ? sql`WHERE sticker.creator_id = ${req.user!.id}` : sql``}
       ORDER BY (favorite.user_id IS NOT NULL) DESC, sticker.created_at DESC, sticker.id DESC
       LIMIT 200
     `);
@@ -887,27 +962,110 @@ router.get("/dm/stickers", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/dm/stickers", requireAuth, stickerUpload.single("file"), async (req, res) => {
+router.post("/dm/stickers", requireAuth, stickerUploadFields, async (req, res) => {
+  const files = getStickerUploadFiles(req);
+  const cleanupUploads = async () => {
+    await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
+      req.log.warn({ err: error }, "Sticker upload cleanup failed");
+    })));
+  };
   try {
-    if (!req.file) { res.status(400).json({ error: "Sticker görseli gerekli" }); return; }
+    if (!files.sticker) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker görseli gerekli" });
+      return;
+    }
     const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 60) : "";
     if (!name) {
-      await fs.promises.rm(req.file.path, { force: true });
+      await cleanupUploads();
       res.status(400).json({ error: "Sticker için bir ad gerekli" });
       return;
     }
+    const designData = req.body?.design === undefined ? {} : parseStickerDesign(req.body.design);
+    if (!designData) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker tasarımı geçersiz" });
+      return;
+    }
     await ensureDmStickersTable;
-    const mediaUrl = `/api/uploads/${req.file.filename}`;
+    const mediaUrl = `/api/uploads/${files.sticker.filename}`;
+    const sourceMediaUrl = files.source ? `/api/uploads/${files.source.filename}` : null;
     const result = await db.execute(sql`
-      INSERT INTO dm_stickers (creator_id, name, media_url)
-      VALUES (${req.user!.id}, ${name}, ${mediaUrl})
-      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl", created_at AS "createdAt"
+      INSERT INTO dm_stickers (creator_id, name, media_url, source_media_url, design_data)
+      VALUES (${req.user!.id}, ${name}, ${mediaUrl}, ${sourceMediaUrl}, ${JSON.stringify(designData)}::jsonb)
+      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl",
+        source_media_url AS "sourceMediaUrl", design_data AS "designData", created_at AS "createdAt"
     `);
     res.status(201).json({ ...result.rows[0], isFavorite: false });
   } catch (err) {
-    if (req.file) await fs.promises.rm(req.file.path, { force: true });
+    await cleanupUploads();
     req.log.error(err);
     res.status(500).json({ error: "Sticker kaydedilemedi" });
+  }
+});
+
+router.patch("/dm/stickers/:stickerId", requireAuth, stickerUploadFields, async (req, res) => {
+  const files = getStickerUploadFiles(req);
+  const cleanupUploads = async () => {
+    await Promise.all(files.all.map(file => removeStickerUpload(file).catch(error => {
+      req.log.warn({ err: error }, "Sticker upload cleanup failed");
+    })));
+  };
+  try {
+    const stickerId = Number(req.params["stickerId"]);
+    const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 60) : "";
+    const designData = parseStickerDesign(req.body?.design);
+    if (!Number.isInteger(stickerId) || stickerId <= 0 || !name || !designData || !files.sticker) {
+      await cleanupUploads();
+      res.status(400).json({ error: "Sticker bilgileri geçersiz" });
+      return;
+    }
+    await ensureDmStickersTable;
+    const existing = await db.execute(sql`
+      SELECT media_url AS "mediaUrl", source_media_url AS "sourceMediaUrl", design_data AS "designData"
+      FROM dm_stickers
+      WHERE id = ${stickerId} AND creator_id = ${req.user!.id}
+      LIMIT 1
+    `);
+    const previous = existing.rows[0] as { mediaUrl: string; sourceMediaUrl: string | null; designData: unknown } | undefined;
+    if (!previous) {
+      await cleanupUploads();
+      res.status(404).json({ error: "Sticker bulunamadı" });
+      return;
+    }
+
+    const mediaUrl = `/api/uploads/${files.sticker.filename}`;
+    const clearSource = req.body?.clearSource === "true";
+    const hasPreviousDesign = Boolean(
+      previous.designData && typeof previous.designData === "object" &&
+      Object.keys(previous.designData as Record<string, unknown>).length > 0
+    );
+    const sourceMediaUrl = files.source
+      ? `/api/uploads/${files.source.filename}`
+      : clearSource
+        ? null
+        : previous.sourceMediaUrl ?? (!hasPreviousDesign ? previous.mediaUrl : null);
+    const result = await db.execute(sql`
+      UPDATE dm_stickers
+      SET name = ${name}, media_url = ${mediaUrl}, source_media_url = ${sourceMediaUrl},
+        design_data = ${JSON.stringify(designData)}::jsonb
+      WHERE id = ${stickerId} AND creator_id = ${req.user!.id}
+      RETURNING id, creator_id AS "creatorId", name, media_url AS "mediaUrl",
+        source_media_url AS "sourceMediaUrl", design_data AS "designData", created_at AS "createdAt"
+    `);
+    const oldMedia = new Set([
+      previous.sourceMediaUrl && previous.sourceMediaUrl !== sourceMediaUrl && previous.sourceMediaUrl !== previous.mediaUrl
+        ? previous.sourceMediaUrl
+        : null,
+    ].filter((url): url is string => Boolean(url)));
+    await Promise.all([...oldMedia].map(url => removeStoredStickerMedia(url, error => {
+      req.log.warn({ err: error, url }, "Replaced sticker media cleanup failed");
+    })));
+    res.json({ ...result.rows[0], isFavorite: false });
+  } catch (err) {
+    await cleanupUploads();
+    req.log.error(err);
+    res.status(500).json({ error: "Sticker güncellenemedi" });
   }
 });
 
