@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useParams, useLocation, Link } from "wouter";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -11,7 +11,7 @@ import {
   BellOff, Heart, Trash2, CheckCircle2, Circle,
   Camera, Users, Phone, Video, Info, Gamepad2, Reply,
   Bookmark, Palette, ChevronRight, Copy, ExternalLink, Archive,
-  ImageIcon, ShieldAlert, ShieldOff, Flag, Pencil, Flame, Plus,
+  ImageIcon, ShieldAlert, ShieldOff, Flag, Pencil, Flame, Plus, Languages,
 } from "lucide-react";
 import GifPicker from "@/components/shared/GifPicker";
 import CompanionMascot from "@/components/companion/CompanionMascot";
@@ -353,6 +353,8 @@ function lastMsgPreview(msg: Pick<DmMessage, "content" | "mediaUrl" | "mediaType
     if (msg.content.startsWith("__LOOP_VIDEO_SHARE__:")) return "🎬 bir Loop videosu paylaştı";
     if (msg.content.startsWith("__LOOP_GIF__:")) return "🖼 GIF gönderdi";
     if (msg.content.startsWith("__LOOP_STICKER__:")) return "🎨 Sticker gönderdi";
+    if (msg.content.startsWith("__LOOP_FORWARD__:")) return "↪ İletilen mesaj";
+    if (msg.content.startsWith("__LOOP_FORWARD_MEDIA__:")) return "↪ İletilen medya";
     if (msg.content.startsWith("__LOOP_CALL_VOICE__")) return "📞 sesli arama";
     if (msg.content.startsWith("__LOOP_CALL_VIDEO__")) return "📹 görüntülü arama";
     return msg.content;
@@ -512,6 +514,8 @@ interface DmGroupMessage {
 
 export default function DirectMessages() {
   const { userId, groupId } = useParams<{ userId?: string; groupId?: string }>();
+  const activeDmUserIdRef = useRef<number | null>(null);
+  activeDmUserIdRef.current = userId ? Number(userId) : null;
   const [, setLocation] = useLocation();
   const { user: me } = useAuth();
   const { data: storyGroups } = useListStories({
@@ -602,6 +606,15 @@ export default function DirectMessages() {
   const [showCompanionPicker, setShowCompanionPicker] = useState(false);
   const [showGamePanel,       setShowGamePanel]       = useState(false);
   const initialXoxGameId = Number(new URLSearchParams(window.location.search).get("xoxGameId")) || null;
+  const gamePanelMe = useMemo(
+    () => me ? { id: me.id, displayName: me.displayName, avatarUrl: me.avatarUrl ?? null } : null,
+    [me?.id, me?.displayName, me?.avatarUrl],
+  );
+  const gamePanelOther = useMemo(
+    () => otherUser ? { id: otherUser.id, displayName: otherUser.displayName, avatarUrl: otherUser.avatarUrl ?? null } : null,
+    [otherUser?.id, otherUser?.displayName, otherUser?.avatarUrl],
+  );
+  const closeGamePanel = useCallback(() => setShowGamePanel(false), []);
   useEffect(() => {
     if (initialXoxGameId) setShowGamePanel(true);
   }, [initialXoxGameId]);
@@ -612,10 +625,12 @@ export default function DirectMessages() {
   // toggled each time user sends a message → CompanionMascot triggers happy anim
   const [msgSentToggle, setMsgSentToggle] = useState(false);
   // API-fetched companion list
-  interface CompanionData { id: number; slug: string; name: string; description: string | null; imageUrl: string; published: boolean; }
+  interface CompanionData { id: number; slug: string; name: string; description: string | null; imageUrl: string; holdSceneUrl?: string | null; published: boolean; }
   const [companions, setCompanions] = useState<CompanionData[]>([]);
   // resolved imgUrl for active companion
   const companionImgUrl = companions.find(c => c.slug === companion)?.imageUrl ?? null;
+  const companionSceneUrl = companions.find(c => c.slug === companion)?.holdSceneUrl ?? null;
+  const [companionSceneOpen, setCompanionSceneOpen] = useState(false);
 
   const parseFriendshipResponse = (content: string | null) => {
     if (!content?.startsWith("__LOOP_FRIENDSHIP_RESPONSE__:")) return null;
@@ -654,6 +669,20 @@ export default function DirectMessages() {
   const [savedMsgsCache, setSavedMsgsCache] = useState<DmMessage[]>([]);
   const [savedMsgIds, setSavedMsgIds] = useState<Set<number>>(new Set());
   const [msgCtxMenu, setMsgCtxMenu] = useState<{ msg: DmMessage; x: number; y: number } | null>(null);
+  const [groupMsgCtxMenu, setGroupMsgCtxMenu] = useState<{ msg: DmGroupMessage; x: number; y: number } | null>(null);
+  const [forwardDialogOpen, setForwardDialogOpen] = useState(false);
+  const [forwardMessage, setForwardMessage] = useState<{ content: string; mediaUrl?: string | null } | null>(null);
+  const [forwardSearch, setForwardSearch] = useState("");
+  const [forwardSendingId, setForwardSendingId] = useState<number | null>(null);
+  const [translateDialogOpen, setTranslateDialogOpen] = useState(false);
+  const [translateText, setTranslateText] = useState("");
+  const [translateTarget, setTranslateTarget] = useState("tr");
+  const [pinnedMessageIds, setPinnedMessageIds] = useState<Set<number>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("dm_pinned_messages") || "[]")); } catch { return new Set(); }
+  });
+  const [groupPinnedMessageIds, setGroupPinnedMessageIds] = useState<Set<number>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("dm_group_pinned_messages") || "[]")); } catch { return new Set(); }
+  });
   const msgLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [animatedLikeId, setAnimatedLikeId] = useState<number | null>(null);
 
@@ -762,9 +791,11 @@ export default function DirectMessages() {
   const [userSearchError, setUserSearchError] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const isAtBottomRef = useRef(true);
-  const prevMsgCountRef = useRef(0);
+  const lastDmMessageIdRef = useRef<number | null>(null);
+  const [animatedDmMessageId, setAnimatedDmMessageId] = useState<number | null>(null);
   const isAtGroupBottomRef = useRef(true);
-  const prevGroupMsgCountRef = useRef(0);
+  const lastGroupMessageIdRef = useRef<number | null>(null);
+  const [animatedGroupMessageId, setAnimatedGroupMessageId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -1305,9 +1336,11 @@ export default function DirectMessages() {
   }, [userId, groupId]);
 
   const fetchMessages = async (uid: number) => {
-    const res = await fetch(`/api/dm/${uid}`, { credentials: "include" });
+    const res = await fetch(`/api/dm/${uid}`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.status === 403) {
       const data = await res.json().catch(() => null) as { error?: string; reason?: string; expiresAt?: string | null } | null;
+      if (activeDmUserIdRef.current !== uid) return;
       if (data?.error === "dm_banned") {
         setDmBanWarning(formatDmBanWarning(data.reason, data.expiresAt));
         setDmAccessMessage(null);
@@ -1322,7 +1355,12 @@ export default function DirectMessages() {
       setDmBanWarning(null);
       setDmAccessMessage(null);
       const data = await res.json();
-      setMessages(data);
+      if (activeDmUserIdRef.current !== uid) return;
+      setMessages(current => {
+        const unchanged = current.length === data.length && current.every((message, index) =>
+          JSON.stringify(message) === JSON.stringify(data[index]));
+        return unchanged ? current : data;
+      });
       const other = data.find((m: DmMessage) => m.senderId !== me?.id);
       if (other?.sender) setOtherUser(other.sender);
     }
@@ -1330,9 +1368,10 @@ export default function DirectMessages() {
 
   const fetchDmRequestStatus = async (uid: number) => {
     const response = await fetch(`/api/dm/${uid}/request-status`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (!response.ok) return;
     const result = await response.json() as { pending?: boolean };
-    if (Number(userId) === uid) setDmRequestPending(Boolean(result.pending));
+    if (activeDmUserIdRef.current === uid) setDmRequestPending(Boolean(result.pending));
   };
 
   const fetchDmStreak = async (uid: number) => {
@@ -1340,12 +1379,12 @@ export default function DirectMessages() {
       const response = await fetch(`/api/dm/${uid}/streak`, { credentials: "include", cache: "no-store" });
       const result = await response.json() as DmStreak & { error?: string };
       if (!response.ok) throw new Error(result.error || "Seri bilgisi alınamadı");
-      if (Number(userId) === uid) {
+      if (activeDmUserIdRef.current === uid) {
         setDmStreak(result);
         setDmStreakError(null);
       }
     } catch (error) {
-      if (Number(userId) === uid) {
+      if (activeDmUserIdRef.current === uid) {
         setDmStreakError(error instanceof Error ? error.message : "Seri bilgisi alınamadı");
       }
     }
@@ -1353,16 +1392,20 @@ export default function DirectMessages() {
 
   const fetchOtherUser = async (uid: number) => {
     const res = await fetch(`/api/users/${uid}`, { credentials: "include" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.ok) {
       const data = await res.json();
+      if (activeDmUserIdRef.current !== uid) return;
       setOtherUser(data);
     }
   };
 
   const fetchDmNames = async (uid: number) => {
     const res = await fetch(`/api/dm/${uid}/names`, { credentials: "include", cache: "no-store" });
+    if (activeDmUserIdRef.current !== uid) return;
     if (res.status === 403) {
       const data = await res.json().catch(() => null) as { error?: string; reason?: string; expiresAt?: string | null } | null;
+      if (activeDmUserIdRef.current !== uid) return;
       if (data?.error === "message_request_required") return;
       if (data?.error === "dm_banned") {
         setDmBanWarning(formatDmBanWarning(data.reason, data.expiresAt));
@@ -1375,6 +1418,7 @@ export default function DirectMessages() {
     }
     if (res.ok) {
       const names = await res.json() as { mine?: string; theirs?: string };
+      if (activeDmUserIdRef.current !== uid) return;
       setDmNames({ mine: names.mine ?? "", theirs: names.theirs ?? "" });
     }
   };
@@ -1413,7 +1457,14 @@ export default function DirectMessages() {
   const fetchGroupMessages = async (gid: number) => {
     try {
       const res = await fetch(`/api/dm/groups/${gid}/messages`, { cache: "no-store" });
-      if (res.ok) setGroupMessages(await res.json());
+      if (res.ok) {
+        const data = await res.json();
+        setGroupMessages(current => {
+          const unchanged = current.length === data.length && current.every((message, index) =>
+            JSON.stringify(message) === JSON.stringify(data[index]));
+          return unchanged ? current : data;
+        });
+      }
     } catch { /* silent */ }
   };
 
@@ -1531,22 +1582,61 @@ export default function DirectMessages() {
   useEffect(() => {
     if (userId) {
       const uid = parseInt(userId);
+      setMessages([]);
+      setOtherUser(null);
+      setDmNames({ mine: "", theirs: "" });
+      let requestInFlight = false;
+      let lastRefreshAt = 0;
+      const refreshMessages = () => {
+        if (requestInFlight) return;
+        requestInFlight = true;
+        void fetchMessages(uid)
+          .catch(error => console.error("Failed to refresh direct messages", error))
+          .finally(() => {
+            requestInFlight = false;
+            lastRefreshAt = Date.now();
+          });
+      };
+      const eventSource = new EventSource("/api/dm/events", { withCredentials: true });
+      eventSource.onopen = refreshMessages;
+      eventSource.onmessage = event => {
+        try {
+          const payload = JSON.parse(event.data) as { type?: string; message?: DmMessage };
+          const message = payload.message;
+          if (activeDmUserIdRef.current !== uid || payload.type !== "message" || !message || (message.senderId !== uid && message.receiverId !== uid)) return;
+          setMessages(current => current.some(item => item.id === message.id) ? current : [...current, message]);
+        } catch (error) {
+          console.error("Failed to process direct message event", error);
+        }
+      };
+      eventSource.onerror = () => {
+        if (eventSource.readyState !== EventSource.OPEN) refreshMessages();
+      };
+      lastDmMessageIdRef.current = null;
+      isAtBottomRef.current = true;
+      setAnimatedDmMessageId(null);
       setDmStreak(null);
       setDmStreakError(null);
       setDmStreakOpen(false);
       setDmAccessMessage(null);
       setDmRequestPending(false);
-      fetchMessages(uid);
+      refreshMessages();
+      void fetchOtherUser(uid).catch(error => console.error("Failed to load direct-message user", error));
       void fetchDmRequestStatus(uid);
       fetchDmNames(uid);
       void fetchDmStreak(uid);
-      const interval = setInterval(() => fetchMessages(uid), 3000);
+      const interval = window.setInterval(() => {
+        if (eventSource.readyState !== EventSource.OPEN || Date.now() - lastRefreshAt >= 15000) {
+          refreshMessages();
+        }
+      }, 5000);
       const requestStatusInterval = setInterval(() => void fetchDmRequestStatus(uid), 5000);
       const streakInterval = setInterval(() => void fetchDmStreak(uid), 30000);
       return () => {
         clearInterval(interval);
         clearInterval(requestStatusInterval);
         clearInterval(streakInterval);
+        eventSource.close();
       };
     }
     return undefined;
@@ -1581,36 +1671,70 @@ export default function DirectMessages() {
   useEffect(() => {
     if (groupId) {
       const gid = parseInt(groupId);
-      fetchGroupMessages(gid);
-      const interval = setInterval(() => fetchGroupMessages(gid), 3000);
+      let requestInFlight = false;
+      const refreshGroupMessages = () => {
+        if (requestInFlight) return;
+        requestInFlight = true;
+        void fetchGroupMessages(gid)
+          .catch(error => console.error("Failed to refresh group messages", error))
+          .finally(() => { requestInFlight = false; });
+      };
+      lastGroupMessageIdRef.current = null;
+      isAtGroupBottomRef.current = true;
+      setAnimatedGroupMessageId(null);
+      setGroupMessages([]);
+      refreshGroupMessages();
+      const interval = window.setInterval(refreshGroupMessages, 1000);
       return () => clearInterval(interval);
     }
     return undefined;
   }, [groupId]);
 
-  // DM: scroll to bottom only when user is already there OR new messages arrived
+  // Keep the initial load instant; slide in only newly appended messages.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const newCount = messages.length;
-    const wasAtBottom = isAtBottomRef.current;
-    const hasNewMessages = newCount > prevMsgCountRef.current;
-    prevMsgCountRef.current = newCount;
-    if (wasAtBottom || hasNewMessages) {
-      el.scrollTop = el.scrollHeight;
+    const latestMessage = messages[messages.length - 1];
+    if (!latestMessage) {
+      lastDmMessageIdRef.current = null;
+      return;
+    }
+
+    if (lastDmMessageIdRef.current === null) {
+      lastDmMessageIdRef.current = latestMessage.id;
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+      return;
+    }
+
+    if (lastDmMessageIdRef.current === latestMessage.id) return;
+    lastDmMessageIdRef.current = latestMessage.id;
+    setAnimatedDmMessageId(latestMessage.id);
+    if (isAtBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [messages]);
 
-  // Group: same logic
+  // Group messages use the same near-bottom behavior as direct messages.
   useEffect(() => {
     const el = groupScrollRef.current;
     if (!el) return;
-    const newCount = groupMessages.length;
-    const wasAtBottom = isAtGroupBottomRef.current;
-    const hasNewMessages = newCount > prevGroupMsgCountRef.current;
-    prevGroupMsgCountRef.current = newCount;
-    if (wasAtBottom || hasNewMessages) {
-      el.scrollTop = el.scrollHeight;
+    const latestMessage = groupMessages[groupMessages.length - 1];
+    if (!latestMessage) {
+      lastGroupMessageIdRef.current = null;
+      return;
+    }
+
+    if (lastGroupMessageIdRef.current === null) {
+      lastGroupMessageIdRef.current = latestMessage.id;
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+      return;
+    }
+
+    if (lastGroupMessageIdRef.current === latestMessage.id) return;
+    lastGroupMessageIdRef.current = latestMessage.id;
+    setAnimatedGroupMessageId(latestMessage.id);
+    if (isAtGroupBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [groupMessages]);
 
@@ -1779,6 +1903,65 @@ export default function DirectMessages() {
     });
     setMsgCtxMenu(null);
     toast({ title: savedMsgIds.has(msg.id) ? "Anlardan çıkarıldı" : "Ana kayıt edildi ✨", duration: 1500 });
+  };
+  const togglePinnedMessage = (messageId: number, group = false) => {
+    const key = group ? "dm_group_pinned_messages" : "dm_pinned_messages";
+    const setter = group ? setGroupPinnedMessageIds : setPinnedMessageIds;
+    setter((current) => {
+      const next = new Set(current);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      localStorage.setItem(key, JSON.stringify([...next]));
+      return next;
+    });
+    setMsgCtxMenu(null);
+    setGroupMsgCtxMenu(null);
+  };
+  const openForwardDialog = (message: DmMessage | DmGroupMessage) => {
+    setForwardMessage({
+      content: message.content ?? "",
+      mediaUrl: message.mediaUrl ?? null,
+    });
+    setForwardSearch("");
+    setForwardDialogOpen(true);
+    setMsgCtxMenu(null);
+    setGroupMsgCtxMenu(null);
+  };
+  const openTranslateDialog = (text: string) => {
+    setTranslateText(text);
+    setTranslateTarget("tr");
+    setTranslateDialogOpen(true);
+    setMsgCtxMenu(null);
+    setGroupMsgCtxMenu(null);
+  };
+  const forwardToContact = async (contactId: number) => {
+    if (!forwardMessage || forwardSendingId !== null) return;
+    setForwardSendingId(contactId);
+    try {
+      const content = forwardMessage.content
+        ? `__LOOP_FORWARD__:\n${forwardMessage.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "")}`
+        : forwardMessage.mediaUrl
+          ? `__LOOP_FORWARD_MEDIA__:${forwardMessage.mediaUrl}`
+          : "";
+      if (!content) throw new Error("İletilecek içerik bulunamadı");
+      const response = await fetch(`/api/dm/${contactId}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(data.error || "Mesaj iletilemedi");
+      }
+      setForwardDialogOpen(false);
+      setForwardMessage(null);
+      toast({ title: "Mesaj iletildi", duration: 1500 });
+    } catch (error) {
+      toast({ title: "İletme başarısız", description: error instanceof Error ? error.message : "Tekrar dene.", variant: "destructive" });
+    } finally {
+      setForwardSendingId(null);
+    }
   };
   const getBubbleBg = (): string => {
     const t = BUBBLE_THEMES.find(b => b.id === dmTheme.bubble) ?? BUBBLE_THEMES[0];
@@ -2281,7 +2464,10 @@ export default function DirectMessages() {
                 ? msg.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100)
                 : msg.mediaUrl ? "Medya" : "";
               return (
-                <div key={msg.id} className="relative">
+                <div
+                  key={msg.id}
+                  className={`relative ${animatedGroupMessageId === msg.id ? (isMe ? "chat-message-enter-sent" : "chat-message-enter-received") : ""}`}
+                >
                   <div className="absolute left-2 top-1/2 -translate-y-1/2 z-0 pointer-events-none"
                     style={{ opacity: swipingMsgId === msg.id ? Math.min(swipeOffset / 48, 1) : 0, transition: swipingMsgId === msg.id ? "none" : "opacity 0.15s" }}>
                     <div className={`w-8 h-8 rounded-full flex items-center justify-center ${swipeOffset >= 48 && swipingMsgId === msg.id ? "bg-primary/20" : "bg-muted"}`}>
@@ -2304,7 +2490,29 @@ export default function DirectMessages() {
                       </Avatar>
                     ) : <div className="w-8" />}
                   </div>
-                  <div className={`dm-message-card relative flex flex-col max-w-[68%] ${isMe ? "items-end" : "items-start"}`} onDoubleClick={() => void toggleGroupLike(msg.id)}>
+                  <div
+                    className={`dm-message-card relative flex min-w-0 max-w-[68%] flex-col ${isMe ? "items-end" : "items-start"}`}
+                    onDoubleClick={() => void toggleGroupLike(msg.id)}
+                    onContextMenu={(event) => { event.preventDefault(); setGroupMsgCtxMenu({ msg, x: event.clientX, y: event.clientY }); }}
+                    onTouchStart={(event) => {
+                      const x = event.touches[0].clientX;
+                      const y = event.touches[0].clientY;
+                      if (msgLongPressRef.current) clearTimeout(msgLongPressRef.current);
+                      msgLongPressRef.current = setTimeout(() => {
+                        msgLongPressRef.current = null;
+                        setGroupMsgCtxMenu({ msg, x, y });
+                        if (navigator.vibrate) navigator.vibrate(20);
+                      }, 600);
+                    }}
+                    onTouchEnd={() => { if (msgLongPressRef.current) { clearTimeout(msgLongPressRef.current); msgLongPressRef.current = null; } }}
+                    onTouchMove={() => { if (msgLongPressRef.current) { clearTimeout(msgLongPressRef.current); msgLongPressRef.current = null; } }}
+                  >
+                    {groupPinnedMessageIds.has(msg.id) && (
+                      <span className={`absolute -top-2 z-10 rounded-full border border-amber-300/40 bg-amber-100 px-1.5 py-0.5 text-amber-700 shadow-sm ${isMe ? "-left-2" : "-right-2"}`} title="Sabitlenmiş mesaj"><Pin className="h-2.5 w-2.5 fill-current" /></span>
+                    )}
+                    {pinnedMessageIds.has(msg.id) && (
+                      <span className={`absolute -top-2 z-10 rounded-full border border-amber-300/40 bg-amber-100 px-1.5 py-0.5 text-amber-700 shadow-sm ${isMe ? "-left-2" : "-right-2"}`} title="Sabitlenmiş mesaj"><Pin className="h-2.5 w-2.5 fill-current" /></span>
+                    )}
                     {!isMe && isLastInRun && (
                       <span className="text-[10px] text-muted-foreground font-medium mb-0.5 ml-1">
                         <UserNameWithDecorations user={msg.sender} />
@@ -2353,9 +2561,14 @@ export default function DirectMessages() {
                           </button>
                         );
                       })()
+                    ) : msg.content?.startsWith("__LOOP_FORWARD__:") ? (
+                      <div className={`max-w-[260px] rounded-[16px] px-3 py-2.5 ${isMe ? "bg-[#EAE4FF] dark:bg-violet-900/40" : "bg-white dark:bg-zinc-800/90 shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`}>
+                        <p className="mb-1 text-[10px] font-bold text-violet-500">↪ İletilen mesaj</p>
+                        <p className="break-words whitespace-pre-wrap text-[14px] leading-[1.5] text-foreground">{msg.content.slice("__LOOP_FORWARD__:\n".length)}</p>
+                      </div>
                     ) : msg.content ? (
                       <div
-                        className={`px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${
+                        className={`min-w-0 max-w-full px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${
                           isMe
                             ? "bg-[#EAE4FF] dark:bg-violet-900/40 text-foreground"
                             : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"
@@ -2372,7 +2585,7 @@ export default function DirectMessages() {
                             const ci = header.indexOf(":");
                             const refName = ci !== -1 ? header.slice(0, ci) : header;
                             const refSnippet = ci !== -1 ? header.slice(ci + 1) : "";
-                            return (<><div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm overflow-hidden max-w-full ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-none truncate">{refName}</p><p className="text-[10px] text-muted-foreground leading-snug mt-0.5 overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{refSnippet}</p></div>{actual}</>);
+                            return (<><div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-none truncate">{refName}</p><p className="mt-0.5 min-w-0 overflow-hidden text-[10px] leading-snug text-muted-foreground" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p></div>{actual}</>);
                           }
                           return c;
                         })()}
@@ -2689,6 +2902,24 @@ export default function DirectMessages() {
 
             {/* ── Mesajlar + Floating Companion ── */}
             <div className="relative flex-1 min-h-0 overflow-hidden bg-background">
+          {companionSceneOpen && companionSceneUrl && (
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[11] h-[52%] overflow-hidden border-t border-white/10 bg-black/20"
+              aria-hidden="true"
+              style={{
+                bottom: "calc(4.25rem + env(safe-area-inset-bottom))",
+                height: "min(48%, 360px)",
+              }}
+            >
+              <img
+                src={companionSceneUrl}
+                alt=""
+                draggable={false}
+                className="h-full w-full object-cover object-center"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-background/40" />
+            </div>
+          )}
           {/* Floating yoldaÅŸ, isolated from message layout and scrolling */}
           {companion && companionImgUrl && (
             <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" style={{ contain: "layout paint" }}>
@@ -2698,6 +2929,8 @@ export default function DirectMessages() {
                 isTyping={content.length > 0}
                 onMessageSent={msgSentToggle}
                 onRename={saveCompanionName}
+                onHoldStart={() => { if (companionSceneUrl) setCompanionSceneOpen(true); }}
+                onHoldEnd={() => setCompanionSceneOpen(false)}
               />
             </div>
           )}
@@ -2777,7 +3010,10 @@ export default function DirectMessages() {
                       ? msg.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100)
                       : msg.mediaUrl ? "Medya" : msg.voiceUrl ? "Sesli mesaj" : "";
                     return (
-                      <div key={msg.id} className="relative">
+                      <div
+                        key={msg.id}
+                        className={`relative ${animatedDmMessageId === msg.id ? (isMe ? "chat-message-enter-sent" : "chat-message-enter-received") : ""}`}
+                      >
                         {/* Reply icon (fixed, revealed behind sliding row) */}
                         <div className="absolute left-2 top-1/2 -translate-y-1/2 z-0 pointer-events-none"
                           style={{ opacity: swipingMsgId === msg.id ? Math.min(swipeOffset / 48, 1) : 0, transition: swipingMsgId === msg.id ? "none" : "opacity 0.15s" }}>
@@ -2819,7 +3055,7 @@ export default function DirectMessages() {
 
                           {/* Balon + saat-tik altında */}
                           <div
-                            className={`dm-message-card flex flex-col max-w-[68%] ${isMe ? "items-end" : "items-start"} relative`}
+                            className={`dm-message-card relative flex min-w-0 max-w-[68%] flex-col ${isMe ? "items-end" : "items-start"}`}
                             onDoubleClick={() => void toggleDmLike(msg.id)}
                             onContextMenu={(e) => { e.preventDefault(); setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY }); }}
                             onTouchStart={(e) => {
@@ -3035,6 +3271,16 @@ export default function DirectMessages() {
 
                               if (msg.content?.startsWith("__LOOP_STICKER__:")) return null;
 
+                              if (msg.content?.startsWith("__LOOP_FORWARD__:")) {
+                                const forwarded = msg.content.slice("__LOOP_FORWARD__:\n".length);
+                                return (
+                                  <div className={`max-w-[260px] rounded-[16px] px-3 py-2.5 ${isMe ? "" : "bg-white shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`} style={isMe ? { background: getBubbleBg() } : undefined}>
+                                    <p className="mb-1 text-[10px] font-bold text-violet-500">↪ İletilen mesaj</p>
+                                    <p className="break-words whitespace-pre-wrap text-[14px] leading-[1.5] text-foreground">{forwarded}</p>
+                                  </div>
+                                );
+                              }
+
                               // Loop video paylaşımı: URL yerine önizlemeli kart.
                               if (msg.content?.startsWith("__LOOP_VIDEO_SHARE__:")) {
                                 try {
@@ -3097,7 +3343,7 @@ export default function DirectMessages() {
 
                               return (
                                 <div
-                                  className={`px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${isMe ? "text-foreground" : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`}
+                                  className={`min-w-0 max-w-full px-4 py-2.5 text-[14px] leading-[1.5] break-words whitespace-pre-wrap ${isMe ? "text-foreground" : "bg-white dark:bg-zinc-800/90 text-foreground shadow-[0_1px_4px_rgba(0,0,0,0.08)]"}`}
                                   style={{ borderRadius: "18px", overflowWrap: "anywhere", ...(isMe ? { background: getBubbleBg() } : {}) }}
                                 >
                                   {(() => {
@@ -3110,7 +3356,7 @@ export default function DirectMessages() {
                                       const ci = header.indexOf(":");
                                       const refName = ci !== -1 ? header.slice(0, ci) : header;
                                       const refSnippet = ci !== -1 ? header.slice(ci + 1) : "";
-                                      return (<><div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-tight">{refName}</p><p className="text-[10px] text-muted-foreground truncate leading-tight">{refSnippet}</p></div>{actual}</>);
+                                      return (<><div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-[#d8c8ff]/40 dark:bg-violet-700/20" : "bg-muted/50"}`}><p className="text-[10px] font-bold text-primary leading-tight truncate">{refName}</p><p className="min-w-0 text-[10px] leading-tight text-muted-foreground overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p></div>{actual}</>);
                                     }
                                     return c;
                                   })()}
@@ -3422,12 +3668,13 @@ export default function DirectMessages() {
         </div>
 
         {/* ── Oyun Paneli ─────────────────────────────────────────────── */}
-        {me && (
+        {gamePanelMe && (
           <GamePanel
             isOpen={showGamePanel}
-            onClose={() => setShowGamePanel(false)}
-            me={{ id: me.id, displayName: me.displayName, avatarUrl: me.avatarUrl ?? null }}
-            other={otherUser ? { id: otherUser.id, displayName: otherUser.displayName, avatarUrl: otherUser.avatarUrl ?? null } : null}
+            onClose={closeGamePanel}
+            scoreScope="dm"
+            me={gamePanelMe}
+            other={gamePanelOther}
             initialGameId={initialXoxGameId}
           />
         )}
@@ -3568,10 +3815,125 @@ export default function DirectMessages() {
                     </div>
                     Kopyala
                   </button>
+                  <div className="h-px bg-border/40 mx-3" />
+                  <button
+                    className="w-full flex items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60 transition-colors text-left"
+                    onClick={() => openTranslateDialog(msgCtxMenu.msg.content ?? "")}
+                  >
+                    <div className="w-7 h-7 rounded-xl bg-sky-500/10 flex items-center justify-center flex-shrink-0"><Languages className="w-3.5 h-3.5 text-sky-500" /></div>
+                    Çevir
+                  </button>
                 </>
               )}
+              <div className="h-px bg-border/40 mx-3" />
+              <button
+                className="w-full flex items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60 transition-colors text-left"
+                onClick={() => togglePinnedMessage(msgCtxMenu.msg.id)}
+              >
+                <div className={`w-7 h-7 rounded-xl flex items-center justify-center flex-shrink-0 ${pinnedMessageIds.has(msgCtxMenu.msg.id) ? "bg-amber-500/15" : "bg-muted"}`}><Pin className={`w-3.5 h-3.5 ${pinnedMessageIds.has(msgCtxMenu.msg.id) ? "text-amber-500 fill-amber-500" : "text-muted-foreground"}`} /></div>
+                {pinnedMessageIds.has(msgCtxMenu.msg.id) ? "Sabitlemeyi kaldır" : "Mesajı sabitle"}
+              </button>
+              <div className="h-px bg-border/40 mx-3" />
+              <button
+                className="w-full flex items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60 transition-colors text-left"
+                onClick={() => openForwardDialog(msgCtxMenu.msg)}
+              >
+                <div className="w-7 h-7 rounded-xl bg-violet-500/10 flex items-center justify-center flex-shrink-0"><Send className="w-3.5 h-3.5 text-violet-500" /></div>
+                İlet
+              </button>
             </div>
           </>
+        )}
+
+        {groupMsgCtxMenu !== null && (
+          <>
+            <div className="fixed inset-0 z-[70]" onClick={() => setGroupMsgCtxMenu(null)} />
+            <div
+              className="fixed z-[71] min-w-[180px] overflow-hidden rounded-2xl border border-border/60 bg-card shadow-2xl"
+              style={{ left: Math.min(groupMsgCtxMenu.x, window.innerWidth - 196), top: Math.min(groupMsgCtxMenu.y, window.innerHeight - 230) }}
+            >
+              {groupMsgCtxMenu.msg.content && (
+                <>
+                  <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60" onClick={() => navigator.clipboard?.writeText(groupMsgCtxMenu.msg.content ?? "").then(() => toast({ title: "Kopyalandı", duration: 1500 })).catch(() => toast({ title: "Kopyalanamadı", variant: "destructive" })).finally(() => setGroupMsgCtxMenu(null))}>
+                    <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-muted"><Copy className="h-3.5 w-3.5 text-muted-foreground" /></div>
+                    Kopyala
+                  </button>
+                  <div className="mx-3 h-px bg-border/40" />
+                  <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60" onClick={() => openTranslateDialog(groupMsgCtxMenu.msg.content ?? "")}>
+                    <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-500/10"><Languages className="h-3.5 w-3.5 text-sky-500" /></div>
+                    Çevir
+                  </button>
+                  <div className="mx-3 h-px bg-border/40" />
+                </>
+              )}
+              <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60" onClick={() => togglePinnedMessage(groupMsgCtxMenu.msg.id, true)}>
+                <div className={`flex h-7 w-7 items-center justify-center rounded-xl ${groupPinnedMessageIds.has(groupMsgCtxMenu.msg.id) ? "bg-amber-500/15" : "bg-muted"}`}><Pin className={`h-3.5 w-3.5 ${groupPinnedMessageIds.has(groupMsgCtxMenu.msg.id) ? "fill-amber-500 text-amber-500" : "text-muted-foreground"}`} /></div>
+                {groupPinnedMessageIds.has(groupMsgCtxMenu.msg.id) ? "Sabitlemeyi kaldır" : "Mesajı sabitle"}
+              </button>
+              <div className="mx-3 h-px bg-border/40" />
+              <button className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60" onClick={() => openForwardDialog(groupMsgCtxMenu.msg)}>
+                <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-violet-500/10"><Send className="h-3.5 w-3.5 text-violet-500" /></div>
+                İlet
+              </button>
+            </div>
+          </>
+        )}
+
+        {translateDialogOpen && (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 px-4" onClick={() => setTranslateDialogOpen(false)}>
+            <div className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl" onClick={event => event.stopPropagation()}>
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold">Mesajı çevir</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">Hedef dil seç, metni çeviri ekranında aç.</p>
+                </div>
+                <button type="button" className="rounded-full p-1.5 text-muted-foreground hover:bg-muted" onClick={() => setTranslateDialogOpen(false)} aria-label="Kapat"><X className="h-4 w-4" /></button>
+              </div>
+              <div className="mb-3 grid grid-cols-3 gap-2">
+                {[["tr", "Türkçe"], ["en", "English"], ["de", "Deutsch"]].map(([value, label]) => (
+                  <button type="button" key={value} onClick={() => setTranslateTarget(value)} className={`rounded-xl border px-3 py-2 text-xs font-bold ${translateTarget === value ? "border-sky-400 bg-sky-500/10 text-sky-600" : "border-border text-muted-foreground"}`}>{label}</button>
+                ))}
+              </div>
+              <div className="max-h-28 overflow-y-auto rounded-xl bg-muted/50 p-3 text-sm leading-relaxed">{translateText}</div>
+              <Button
+                type="button"
+                className="mt-4 w-full gap-2"
+                onClick={() => {
+                  const url = `https://translate.google.com/?sl=auto&tl=${encodeURIComponent(translateTarget)}&text=${encodeURIComponent(translateText)}`;
+                  window.open(url, "_blank", "noopener,noreferrer");
+                  setTranslateDialogOpen(false);
+                }}
+              >
+                <Languages className="h-4 w-4" /> Çeviri ekranını aç
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {forwardDialogOpen && forwardMessage && (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 px-4" onClick={() => setForwardDialogOpen(false)}>
+            <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-border bg-card shadow-2xl" onClick={event => event.stopPropagation()}>
+              <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
+                <div><h2 className="text-base font-bold">Mesajı ilet</h2><p className="mt-1 text-xs text-muted-foreground">Bir konuşma seç</p></div>
+                <button type="button" className="rounded-full p-1.5 text-muted-foreground hover:bg-muted" onClick={() => setForwardDialogOpen(false)} aria-label="Kapat"><X className="h-4 w-4" /></button>
+              </div>
+              <div className="p-3">
+                <Input value={forwardSearch} onChange={event => setForwardSearch(event.target.value)} placeholder="Kişi ara" className="mb-3" />
+                <div className="max-h-72 space-y-1 overflow-y-auto">
+                  {conversations
+                    .filter(conversation => (conversation.user?.displayName ?? "").toLowerCase().includes(forwardSearch.toLowerCase()) || (conversation.user?.username ?? "").toLowerCase().includes(forwardSearch.toLowerCase()))
+                    .map(conversation => conversation.user ? (
+                      <button type="button" key={conversation.user.id} disabled={forwardSendingId !== null} onClick={() => void forwardToContact(conversation.user!.id)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-muted disabled:opacity-50">
+                        <Avatar className="h-9 w-9"><AvatarImage src={conversation.user.avatarUrl || ""} /><AvatarFallback>{conversation.user.displayName.charAt(0)}</AvatarFallback></Avatar>
+                        <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{conversation.user.displayName}</p><p className="truncate text-xs text-muted-foreground">@{conversation.user.username}</p></div>
+                        {forwardSendingId === conversation.user.id ? <span className="text-xs text-muted-foreground">İletiliyor…</span> : <Send className="h-4 w-4 text-violet-500" />}
+                      </button>
+                    ) : null)}
+                  {conversations.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">İletilecek konuşma bulunamadı.</p>}
+                </div>
+              </div>
+            </div>
+          </div>
         )}
 
         {nameDialogOpen && otherUser && (

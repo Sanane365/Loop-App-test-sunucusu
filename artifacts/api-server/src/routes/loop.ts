@@ -2,12 +2,13 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import {
   loopPhotosTable, loopPhotoViewsTable,
-  loopPhotoReactionsTable, loopPhotoRepliesTable,
-  thoughtLikesTable, usersTable,
+  loopPhotoReactionsTable, loopPhotoRepliesTable, loopPhotoReplyLikesTable,
+  thoughtLikesTable, usersTable, commentPollsTable,
 } from "@workspace/db";
 import { eq, and, inArray, sql, count } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import { canMentionOrReplyToUser } from "../lib/userControls";
+import { ensureCommentPollSchema, getCommentPolls, parseCommentPollInput } from "../lib/commentPolls";
 import multer from "multer";
 import path from "path";
 import { v4 as uuidv4 } from "uuid";
@@ -77,6 +78,17 @@ export const loopMetadataMigration = Promise.all([
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS tags text NOT NULL DEFAULT ''`),
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS audio text NOT NULL DEFAULT 'Orijinal ses'`),
   db.execute(sql`ALTER TABLE loop_photos ADD COLUMN IF NOT EXISTS media_items text NOT NULL DEFAULT '[]'`),
+  db.execute(sql`ALTER TABLE loop_photo_replies ADD COLUMN IF NOT EXISTS reply_to_id integer`),
+  db.execute(sql`ALTER TABLE loop_photo_replies ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false`),
+  db.execute(sql`
+    CREATE TABLE IF NOT EXISTS loop_photo_reply_likes (
+      id serial PRIMARY KEY,
+      reply_id integer NOT NULL REFERENCES loop_photo_replies(id) ON DELETE CASCADE,
+      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT loop_photo_reply_likes_reply_id_user_id_unique UNIQUE (reply_id, user_id)
+    )
+  `),
   db.execute(sql`ALTER TABLE loop_photo_views DROP CONSTRAINT IF EXISTS loop_photo_views_photo_id_viewer_id_unique`),
 ]);
 
@@ -194,7 +206,7 @@ router.get("/loop/photos", async (req, res) => {
       .select({ photoId: loopPhotoReactionsTable.photoId, userId: loopPhotoReactionsTable.userId })
       .from(loopPhotoReactionsTable);
     const replyRows = await db
-      .select({ photoId: loopPhotoRepliesTable.photoId })
+      .select({ id: loopPhotoRepliesTable.id, photoId: loopPhotoRepliesTable.photoId })
       .from(loopPhotoRepliesTable);
     const reactionCounts = new Map<number, number>();
     const likedByViewer = new Set<number>();
@@ -204,6 +216,12 @@ router.get("/loop/photos", async (req, res) => {
       if (req.user?.id === reaction.userId) likedByViewer.add(reaction.photoId);
     });
     replyRows.forEach((reply) => replyCounts.set(reply.photoId, (replyCounts.get(reply.photoId) ?? 0) + 1));
+    const pollsByReply = await getCommentPolls("loop", replyRows.map((reply) => reply.id), req.user?.id);
+    const unvotedPollPhotoIds = new Set(
+      replyRows
+        .filter((reply) => pollsByReply.get(reply.id)?.voted == null)
+        .map((reply) => reply.photoId),
+    );
 
     // Gönderen kullanıcı bilgileri
     const senderIds = [...new Set(photos.map(p => p.senderId))];
@@ -231,6 +249,7 @@ router.get("/loop/photos", async (req, res) => {
       likeCount: reactionCounts.get(p.id) ?? 0,
       liked: likedByViewer.has(p.id),
       commentCount: replyCounts.get(p.id) ?? 0,
+      hasUnvotedCommentPoll: unvotedPollPhotoIds.has(p.id),
     }));
 
     // TikTok-style discovery: unseen videos get priority, but every tier is
@@ -290,6 +309,26 @@ router.get("/loop/photos/:id", requireAuth, async (req, res) => {
       .select()
       .from(loopPhotoRepliesTable)
       .where(eq(loopPhotoRepliesTable.photoId, photoId));
+    const pollsByReply = await getCommentPolls("loop", replies.map((reply) => reply.id), req.user?.id);
+    const replyIds = replies.map(reply => reply.id);
+    const [replyLikeCounts, viewerLikes] = replyIds.length > 0
+      ? await Promise.all([
+        db.select({
+          replyId: loopPhotoReplyLikesTable.replyId,
+          likes: count(),
+        }).from(loopPhotoReplyLikesTable)
+          .where(inArray(loopPhotoReplyLikesTable.replyId, replyIds))
+          .groupBy(loopPhotoReplyLikesTable.replyId),
+        db.select({ replyId: loopPhotoReplyLikesTable.replyId })
+          .from(loopPhotoReplyLikesTable)
+          .where(and(
+            eq(loopPhotoReplyLikesTable.userId, req.user!.id),
+            inArray(loopPhotoReplyLikesTable.replyId, replyIds),
+          )),
+      ])
+      : [[], []];
+    const replyLikeCountMap = new Map(replyLikeCounts.map(item => [item.replyId, Number(item.likes)]));
+    const viewerLikedReplyIds = new Set(viewerLikes.map(item => item.replyId));
 
     // Kullanıcı bilgileri
     const userIds = [...new Set([...reactions.map(r => r.userId), ...replies.map(r => r.userId)])];
@@ -309,7 +348,18 @@ router.get("/loop/photos/:id", requireAuth, async (req, res) => {
       createdAt: photo.createdAt.toISOString(),
       sender: sender ?? null,
       reactions: reactions.map(r => ({ emoji: r.emoji, user: userMap.get(r.userId) ?? null })),
-      replies: replies.map(r => ({ content: r.content, user: userMap.get(r.userId) ?? null, createdAt: r.createdAt.toISOString() })),
+      replies: replies.map(r => ({
+        id: r.id,
+        replyToId: r.replyToId,
+        content: r.content,
+        userId: r.userId,
+        user: userMap.get(r.userId) ?? null,
+        likeCount: replyLikeCountMap.get(r.id) ?? 0,
+        isLiked: viewerLikedReplyIds.has(r.id),
+        pinned: r.pinned,
+        poll: pollsByReply.get(r.id) ?? null,
+        createdAt: r.createdAt.toISOString(),
+      })),
     });
   } catch (err) {
     console.error(err);
@@ -368,24 +418,170 @@ router.post("/loop/photos/:id/react", requireAuth, async (req, res) => {
 });
 
 // ── Yanıt yaz ─────────────────────────────────────────────────────────
-// POST /api/loop/photos/:id/reply   body: { content }
+// POST /api/loop/photos/:id/reply   body: { content, replyToId? }
 router.post("/loop/photos/:id/reply", requireAuth, async (req, res) => {
   try {
     const photoId = parseInt(req.params["id"]!);
     const userId  = req.user!.id;
+    const pollInput = parseCommentPollInput(req.body?.poll);
+    if (pollInput === null) return res.status(400).json({ error: "Anket sorusu ve 2–4 geçerli seçenek gerekli" });
     const { content } = req.body as { content: string };
-    if (!content?.trim()) return res.status(400).json({ error: "İçerik gerekli" });
+    const rawReplyToId = req.body?.replyToId;
+    const replyToId = rawReplyToId == null ? null : Number(rawReplyToId);
+    if (!content?.trim() && !pollInput) return res.status(400).json({ error: "Yorum veya anket gerekli" });
+    if (replyToId !== null && (!Number.isInteger(replyToId) || replyToId <= 0)) {
+      return res.status(400).json({ error: "Geçersiz yanıt yorumu" });
+    }
     const [photo] = await db.select({ senderId: loopPhotosTable.senderId })
       .from(loopPhotosTable).where(eq(loopPhotosTable.id, photoId)).limit(1);
     if (!photo) return res.status(404).json({ error: "Loop bulunamadı" });
+    if (pollInput && (photo.senderId !== userId || replyToId !== null)) {
+      return res.status(403).json({ error: "Yalnızca Loop sahibi kendi üst düzey yorumuna anket ekleyebilir" });
+    }
     if (!(await canMentionOrReplyToUser(userId, photo.senderId))) {
       return res.status(403).json({ error: "Bu kullanıcı yalnızca takipçilerinden yanıt kabul ediyor veya yanıtları kapattı." });
     }
-    await db.insert(loopPhotoRepliesTable).values({ photoId, userId, content: content.trim() });
-    res.json({ ok: true });
+    if (replyToId !== null) {
+      const [parentReply] = await db.select({
+        id: loopPhotoRepliesTable.id,
+        replyToId: loopPhotoRepliesTable.replyToId,
+      }).from(loopPhotoRepliesTable).where(and(
+        eq(loopPhotoRepliesTable.id, replyToId),
+        eq(loopPhotoRepliesTable.photoId, photoId),
+      )).limit(1);
+      if (!parentReply || parentReply.replyToId !== null) {
+        return res.status(400).json({ error: "Yanıtlanacak yorum bulunamadı" });
+      }
+    }
+    await ensureCommentPollSchema();
+    const [reply, poll] = await db.transaction(async (tx) => {
+      const [createdReply] = await tx.insert(loopPhotoRepliesTable)
+        .values({ photoId, userId, content: content?.trim() ?? "", replyToId })
+        .returning();
+      const [createdPoll] = pollInput
+        ? await tx.insert(commentPollsTable)
+            .values({
+              loopReplyId: createdReply.id,
+              createdBy: userId,
+              question: pollInput.question,
+              options: pollInput.options,
+            })
+            .returning()
+        : [null];
+      return [createdReply, createdPoll] as const;
+    });
+    const [replyUser] = await db.select({
+      id: usersTable.id,
+      username: usersTable.username,
+      displayName: usersTable.displayName,
+      avatarUrl: usersTable.avatarUrl,
+    }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+    res.json({
+      ok: true,
+      reply: {
+        ...reply,
+        likeCount: 0,
+        isLiked: false,
+        pinned: false,
+        poll: poll && pollInput ? {
+          id: poll.id,
+          question: poll.question,
+          options: pollInput.options,
+          votes: pollInput.options.map(() => 0),
+          totalVotes: 0,
+          voted: null,
+        } : null,
+        createdAt: reply.createdAt.toISOString(),
+        user: replyUser ?? null,
+      },
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Sunucu hatası" });
+  }
+});
+
+router.post("/loop/photos/:photoId/replies/:replyId/like", requireAuth, async (req, res) => {
+  try {
+    const photoId = Number(req.params["photoId"]);
+    const replyId = Number(req.params["replyId"]);
+    if (!Number.isInteger(photoId) || photoId <= 0 || !Number.isInteger(replyId) || replyId <= 0) {
+      return res.status(400).json({ error: "Geçersiz yorum" });
+    }
+    const [reply] = await db.select({ id: loopPhotoRepliesTable.id })
+      .from(loopPhotoRepliesTable)
+      .where(and(eq(loopPhotoRepliesTable.id, replyId), eq(loopPhotoRepliesTable.photoId, photoId)))
+      .limit(1);
+    if (!reply) return res.status(404).json({ error: "Yorum bulunamadı" });
+
+    await db.insert(loopPhotoReplyLikesTable)
+      .values({ replyId, userId: req.user!.id })
+      .onConflictDoNothing();
+    const [{ likes }] = await db.select({ likes: count() })
+      .from(loopPhotoReplyLikesTable)
+      .where(eq(loopPhotoReplyLikesTable.replyId, replyId));
+    return res.json({ liked: true, likeCount: Number(likes ?? 0) });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Sunucu hatası" });
+  }
+});
+
+router.delete("/loop/photos/:photoId/replies/:replyId/like", requireAuth, async (req, res) => {
+  try {
+    const photoId = Number(req.params["photoId"]);
+    const replyId = Number(req.params["replyId"]);
+    if (!Number.isInteger(photoId) || photoId <= 0 || !Number.isInteger(replyId) || replyId <= 0) {
+      return res.status(400).json({ error: "Geçersiz yorum" });
+    }
+    const [reply] = await db.select({ id: loopPhotoRepliesTable.id })
+      .from(loopPhotoRepliesTable)
+      .where(and(eq(loopPhotoRepliesTable.id, replyId), eq(loopPhotoRepliesTable.photoId, photoId)))
+      .limit(1);
+    if (!reply) return res.status(404).json({ error: "Yorum bulunamadı" });
+
+    await db.delete(loopPhotoReplyLikesTable)
+      .where(and(
+        eq(loopPhotoReplyLikesTable.replyId, replyId),
+        eq(loopPhotoReplyLikesTable.userId, req.user!.id),
+      ));
+    const [{ likes }] = await db.select({ likes: count() })
+      .from(loopPhotoReplyLikesTable)
+      .where(eq(loopPhotoReplyLikesTable.replyId, replyId));
+    return res.json({ liked: false, likeCount: Number(likes ?? 0) });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Sunucu hatası" });
+  }
+});
+
+router.patch("/loop/photos/:photoId/replies/:replyId/pin", requireAuth, async (req, res) => {
+  try {
+    const photoId = Number(req.params["photoId"]);
+    const replyId = Number(req.params["replyId"]);
+    const pinned = req.body?.pinned;
+    if (!Number.isInteger(photoId) || photoId <= 0 || !Number.isInteger(replyId) || replyId <= 0 || typeof pinned !== "boolean") {
+      return res.status(400).json({ error: "Geçersiz yorum sabitleme isteği" });
+    }
+    const [photo] = await db.select({ senderId: loopPhotosTable.senderId })
+      .from(loopPhotosTable)
+      .where(eq(loopPhotosTable.id, photoId))
+      .limit(1);
+    if (!photo) return res.status(404).json({ error: "Loop bulunamadı" });
+    if (photo.senderId !== req.user!.id) return res.status(403).json({ error: "Yorumları yalnızca içerik üreticisi sabitleyebilir" });
+
+    const updated = await db.update(loopPhotoRepliesTable)
+      .set({ pinned })
+      .where(and(
+        eq(loopPhotoRepliesTable.id, replyId),
+        eq(loopPhotoRepliesTable.photoId, photoId),
+      ))
+      .returning({ id: loopPhotoRepliesTable.id });
+    if (updated.length === 0) return res.status(404).json({ error: "Yorum bulunamadı" });
+    return res.json({ pinned });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Sunucu hatası" });
   }
 });
 

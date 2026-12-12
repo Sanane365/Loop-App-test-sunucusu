@@ -13,4 +13,5 @@ export const ChatMessageType = {
   text: 'text',
   gif: 'gif',
   voice: 'voice',
+  sticker: 'sticker',
 } as const;

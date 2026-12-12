@@ -169,6 +169,7 @@ export const ChatMessageType = {
   text: 'text',
   gif: 'gif',
   voice: 'voice',
+  sticker: 'sticker',
 } as const;
 
 export interface ChatMessage {
@@ -210,6 +211,7 @@ export type ChatMessageInputType = typeof ChatMessageInputType[keyof typeof Chat
 export const ChatMessageInputType = {
   text: 'text',
   gif: 'gif',
+  sticker: 'sticker',
 } as const;
 
 export interface ChatMessageInput {

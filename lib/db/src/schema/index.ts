@@ -10,3 +10,5 @@ export * from "./companions";
 export * from "./games";;
 export * from "./decorations";
 export * from "./communities";
+export * from "./comment-polls";
+export * from "./sponsored";

@@ -2,11 +2,13 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import {
   postsTable, postViewsTable, likesTable, repostsTable, bookmarksTable, commentsTable,
-  commentLikesTable, pollVotesTable, followsTable, notificationsTable,
+  commentLikesTable, pollVotesTable, commentPollsTable, commentPollVotesTable, followsTable, notificationsTable,
+  loopPhotoRepliesTable, loopPhotosTable,
 } from "@workspace/db";
 import { eq, and, desc, asc, inArray, sql } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import { enrichPost, getUserWithStats } from "../lib/helpers";
+import { ensureCommentPollSchema, getCommentPollById, getCommentPolls, parseCommentPollInput } from "../lib/commentPolls";
 import { canMentionOrReplyToUser, canViewUserContent, getBlockStatus, getHiddenProfileUserIds, getProfileControls } from "../lib/userControls";
 import multer from "multer";
 import path from "path";
@@ -278,7 +280,22 @@ router.get("/posts", async (req, res) => {
       !hiddenUserIds.has(post.userId) && accessiblePosts.has(`${post.userId}:${post.postType}`),
     );
     const enriched = await Promise.all(visiblePosts.map((p) => enrichPost(p, viewerId)));
-    res.json(enriched);
+    const postIds = visiblePosts.map((post) => post.id);
+    const postComments = postIds.length > 0
+      ? await db.select({ id: commentsTable.id, postId: commentsTable.postId })
+          .from(commentsTable)
+          .where(inArray(commentsTable.postId, postIds))
+      : [];
+    const pollsByComment = await getCommentPolls("post", postComments.map((comment) => comment.id), viewerId);
+    const unvotedPollPostIds = new Set(
+      postComments
+        .filter((comment) => pollsByComment.get(comment.id)?.voted == null)
+        .map((comment) => comment.postId),
+    );
+    res.json(enriched.map((post) => ({
+      ...post,
+      hasUnvotedCommentPoll: unvotedPollPostIds.has(post.id),
+    })));
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });
@@ -521,6 +538,7 @@ router.get("/posts/:postId/comments", async (req, res) => {
       }
     }
     const comments = await db.select().from(commentsTable).where(eq(commentsTable.postId, postId)).orderBy(asc(commentsTable.createdAt));
+    const pollsByComment = await getCommentPolls("post", comments.map((comment) => comment.id), viewerId);
 
     const enriched = await Promise.all(comments.map(async (c) => {
       // Like count for this comment
@@ -546,6 +564,7 @@ router.get("/posts/:postId/comments", async (req, res) => {
         mediaType: (extraRow as any)?.media_type ?? null,
         likeCount: likeCount?.count ?? 0,
         isLiked,
+        poll: pollsByComment.get(c.id) ?? null,
         createdAt: c.createdAt.toISOString(),
       };
     }));
@@ -569,8 +588,17 @@ router.get("/posts/:postId/comments", async (req, res) => {
 router.post("/posts/:postId/comments", requireAuth, async (req, res) => {
   try {
     const postId = parseInt(req.params["postId"] as string);
+    const pollInput = parseCommentPollInput(req.body?.poll);
+    if (pollInput === null) {
+      res.status(400).json({ error: "Anket sorusu ve 2–4 geçerli seçenek gerekli" });
+      return;
+    }
     const postState = await db.select({ commentsDisabled: postsTable.commentsDisabled, userId: postsTable.userId }).from(postsTable).where(eq(postsTable.id, postId)).limit(1);
     if (postState[0]?.commentsDisabled) { res.status(403).json({ error: "Comments are disabled" }); return; }
+    if (pollInput && (postState[0]?.userId !== req.user!.id || req.body?.replyToId != null)) {
+      res.status(403).json({ error: "Yalnızca gönderi sahibi kendi üst düzey yorumuna anket ekleyebilir" });
+      return;
+    }
     if (postState[0] && postState[0].userId !== req.user!.id) {
       const [blockStatus, ownerControls] = await Promise.all([
         getBlockStatus(req.user!.id, postState[0].userId),
@@ -590,11 +618,25 @@ router.post("/posts/:postId/comments", requireAuth, async (req, res) => {
       }
     }
     const { content, replyToId, mediaUrl, mediaType } = req.body;
-    if (!content && !mediaUrl) { res.status(400).json({ error: "Content or media required" }); return; }
+    if (!content && !mediaUrl && !pollInput) { res.status(400).json({ error: "Content, media, or poll required" }); return; }
 
-    const [comment] = await db.insert(commentsTable)
-      .values({ postId, userId: req.user!.id, content: content || "", replyToId: replyToId ?? null })
-      .returning();
+    await ensureCommentPollSchema();
+    const [comment, poll] = await db.transaction(async (tx) => {
+      const [createdComment] = await tx.insert(commentsTable)
+        .values({ postId, userId: req.user!.id, content: content || "", replyToId: replyToId ?? null })
+        .returning();
+      const [createdPoll] = pollInput
+        ? await tx.insert(commentPollsTable)
+            .values({
+              postCommentId: createdComment.id,
+              createdBy: req.user!.id,
+              question: pollInput.question,
+              options: pollInput.options,
+            })
+            .returning()
+        : [null];
+      return [createdComment, createdPoll] as const;
+    });
 
     if (mediaUrl) {
       await db.execute(sql`UPDATE comments SET media_url = ${mediaUrl}, media_type = ${mediaType ?? "image"} WHERE id = ${comment.id}`);
@@ -606,7 +648,94 @@ router.post("/posts/:postId/comments", requireAuth, async (req, res) => {
     }
 
     const user = await getUserWithStats(req.user!.id, req.user!.id);
-    res.status(201).json({ ...comment, user, likeCount: 0, isLiked: false, createdAt: comment.createdAt.toISOString() });
+    res.status(201).json({
+      ...comment,
+      user,
+      likeCount: 0,
+      isLiked: false,
+      poll: poll && pollInput ? {
+        id: poll.id,
+        question: poll.question,
+        options: pollInput.options,
+        votes: pollInput.options.map(() => 0),
+        totalVotes: 0,
+        voted: null,
+      } : null,
+      createdAt: comment.createdAt.toISOString(),
+    });
+  } catch (err) {
+    req.log.error(err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.post("/comment-polls/:pollId/vote", requireAuth, async (req, res) => {
+  try {
+    const pollId = Number(req.params["pollId"]);
+    const optionIndex = req.body?.optionIndex;
+    if (!Number.isSafeInteger(pollId) || pollId <= 0 || !Number.isInteger(optionIndex)) {
+      res.status(400).json({ error: "Geçersiz anket seçimi" });
+      return;
+    }
+    await ensureCommentPollSchema();
+    const [poll] = await db.select().from(commentPollsTable).where(eq(commentPollsTable.id, pollId)).limit(1);
+    if (!poll) {
+      res.status(404).json({ error: "Anket bulunamadı" });
+      return;
+    }
+    if (optionIndex < 0 || optionIndex >= poll.options.length) {
+      res.status(400).json({ error: "Geçersiz anket seçimi" });
+      return;
+    }
+    if (poll.postCommentId !== null) {
+      const [target] = await db.select({
+        commentsDisabled: postsTable.commentsDisabled,
+        ownerId: postsTable.userId,
+        postType: postsTable.postType,
+      })
+        .from(commentsTable)
+        .innerJoin(postsTable, eq(commentsTable.postId, postsTable.id))
+        .where(eq(commentsTable.id, poll.postCommentId))
+        .limit(1);
+      if (!target) {
+        res.status(404).json({ error: "Anket bulunamadı" });
+        return;
+      }
+      if (target.commentsDisabled) {
+        res.status(403).json({ error: "Bu gönderide yorumlar kapalı" });
+        return;
+      }
+      const [blockStatus, ownerControls, canView] = await Promise.all([
+        getBlockStatus(req.user!.id, target.ownerId),
+        getProfileControls(target.ownerId, req.user!.id),
+        canViewUserContent(req.user!.id, target.ownerId, target.postType),
+      ]);
+      if (blockStatus.blockedByMe || blockStatus.blockedByThem || ownerControls?.restricted || !canView) {
+        res.status(403).json({ error: "Bu anket için oy kullanma iznin yok" });
+        return;
+      }
+    } else if (poll.loopReplyId !== null) {
+      const [target] = await db.select({ senderId: loopPhotosTable.senderId })
+        .from(loopPhotoRepliesTable)
+        .innerJoin(loopPhotosTable, eq(loopPhotoRepliesTable.photoId, loopPhotosTable.id))
+        .where(eq(loopPhotoRepliesTable.id, poll.loopReplyId))
+        .limit(1);
+      if (!target) {
+        res.status(404).json({ error: "Anket bulunamadı" });
+        return;
+      }
+    } else {
+      res.status(404).json({ error: "Anket bulunamadı" });
+      return;
+    }
+    await db.insert(commentPollVotesTable)
+      .values({ pollId, userId: req.user!.id, optionIndex })
+      .onConflictDoUpdate({
+        target: [commentPollVotesTable.pollId, commentPollVotesTable.userId],
+        set: { optionIndex, createdAt: new Date() },
+      });
+    const result = await getCommentPollById(pollId, req.user!.id);
+    res.json(result);
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Internal server error" });

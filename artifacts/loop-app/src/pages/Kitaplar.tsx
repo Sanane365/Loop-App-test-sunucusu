@@ -53,6 +53,9 @@ interface InteractiveStory {
   status: "ongoing" | "completed";
   eventTag?: string;
   theme?: "night" | "ember" | "ocean" | "mint";
+  eventDate?: string;
+  alternateText?: string;
+  ctaLabel?: string;
 }
 
 /* ── Yardımcılar ─────────────────────────────────────────────────────── */
@@ -111,9 +114,9 @@ function InteractiveSection({
       <div className="mb-3 flex items-center gap-2">
         <div className="flex items-center gap-1.5 rounded-full border border-cyan-300/20 bg-cyan-300/10 px-3 py-1">
           <GitBranch className="h-3.5 w-3.5 text-cyan-300" />
-          <span className="text-[12px] font-black text-cyan-200">Keşfet · Seçimli hikâyeler</span>
+          <span className="text-[12px] font-black text-cyan-200">Kitap Etkinlikleri</span>
         </div>
-        <span className="text-[11px] text-slate-500">Karar ver, akışı değiştir</span>
+        <span className="text-[11px] text-slate-500">Yeni mücadeler seni bekliyor</span>
       </div>
       <div className="space-y-3">
         {stories.map(story => <InteractiveCard key={story.id} story={story} initialChoice={choices[story.id]} onChoose={onChoose} />)}
@@ -131,6 +134,7 @@ function InteractiveCard({ story, initialChoice, onChoose }: { story: Interactiv
   const [voteError, setVoteError] = useState("");
   const [readerOpen, setReaderOpen] = useState(false);
   const [contentsOpen, setContentsOpen] = useState(false);
+  const [language, setLanguage] = useState<"tr" | "other">("tr");
   const readerRef = useRef<HTMLDivElement>(null);
   const step = steps.find(item => item.id === stepId) ?? steps[0];
   const stepIndex = Math.max(0, steps.findIndex(item => item.id === step.id));
@@ -163,23 +167,49 @@ function InteractiveCard({ story, initialChoice, onChoose }: { story: Interactiv
     }
   };
   const themeClass = { night: "from-slate-950 via-slate-900 to-violet-950", ember: "from-orange-950 via-slate-950 to-rose-950", ocean: "from-cyan-950 via-slate-950 to-blue-950", mint: "from-emerald-950 via-slate-950 to-teal-950" }[story.theme ?? "night"];
+  const eventDate = story.eventDate ? new Date(`${story.eventDate}T12:00:00`) : null;
+  const eventDateLabel = eventDate && !Number.isNaN(eventDate.getTime())
+    ? new Intl.DateTimeFormat("tr-TR", { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(eventDate)
+    : "";
+  const displayText = language === "other" && story.alternateText ? story.alternateText : step.text;
   return (
     <>
-      <article className={`relative overflow-hidden rounded-2xl border border-cyan-200/15 bg-gradient-to-br ${themeClass} shadow-[0_16px_50px_rgba(8,47,73,0.2)]`}>
-        <div className="pointer-events-none absolute -right-12 -top-16 h-44 w-44 rounded-full bg-cyan-300/10 blur-3xl" />
-        {story.cover && <img src={story.cover} alt={story.title} loading="lazy" decoding="async" className="h-40 w-full object-cover opacity-85" />}
-        <div className="relative p-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full border border-cyan-200/20 bg-cyan-200/[0.08] px-2 py-1 text-[9px] font-black uppercase tracking-[0.14em] text-cyan-100"><Sparkles className="h-3 w-3" />Loop AI · seçimli kitap</span>
-            <span className="text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">{story.status === "completed" ? "Tamamlandı" : "Devam ediyor"}</span>
+      <article className="space-y-3">
+        <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-cyan-300/25 bg-gradient-to-r from-cyan-600 to-violet-600 p-1 shadow-[0_12px_30px_rgba(76,29,149,0.18)]">
+          <button type="button" onClick={() => setLanguage("tr")} className={`rounded-lg py-3 text-sm font-black transition ${language === "tr" ? "bg-white text-cyan-700 shadow" : "text-white/90"}`}>Türkçe</button>
+          <button type="button" onClick={() => setLanguage("other")} className={`rounded-lg py-3 text-sm font-black transition ${language === "other" ? "bg-white text-cyan-700 shadow" : "text-white/80"}`}>Diğer diller</button>
+        </div>
+
+        {eventDateLabel && (
+          <div className="flex items-center gap-3 rounded-2xl border border-violet-300/25 bg-gradient-to-r from-violet-500 to-fuchsia-500 px-4 py-3 text-white shadow-[0_12px_28px_rgba(139,92,246,0.22)]">
+            <Clock className="h-5 w-5 shrink-0" />
+            <p className="text-sm font-black">Next challenge on: {eventDateLabel}</p>
           </div>
-          <h3 className="mt-2 text-lg font-black text-white">{story.title}</h3>
-          {story.summary && <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-400">{story.summary}</p>}
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 p-3">
-            <div className="min-w-0"><p className="truncate text-[10px] font-bold uppercase tracking-wider text-cyan-100/80">{steps.length} bölüm · Kitap formatında</p><p className="mt-1 truncate font-serif text-sm text-slate-100">Bölümleri oku, dilediğin yerden devam et</p></div>
-            <button type="button" onClick={() => setReaderOpen(true)} className="shrink-0 rounded-xl border border-cyan-200/30 bg-cyan-200/10 px-3 py-2 text-xs font-bold text-cyan-100 transition hover:bg-cyan-200/20">Kitabı oku</button>
+        )}
+
+        <div className={`relative min-h-[330px] overflow-hidden rounded-[1.65rem] border border-cyan-200/20 bg-gradient-to-br ${themeClass} shadow-[0_20px_55px_rgba(8,47,73,0.32)] sm:min-h-[360px]`}>
+          {story.cover ? (
+            <img src={story.cover} alt={story.title} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+          ) : (
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(34,211,238,.22),transparent_28%),linear-gradient(135deg,#111827,#312e81)]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-b from-slate-950/10 via-slate-950/35 to-slate-950/95" />
+          {story.eventTag && (
+            <div className="absolute right-0 top-4 z-10 rounded-l-xl bg-emerald-400 px-3 py-2 text-[11px] font-black uppercase tracking-wide text-slate-950 shadow-[0_8px_24px_rgba(52,211,153,0.28)] sm:text-sm">
+              {story.eventTag}
+            </div>
+          )}
+          <div className="absolute inset-x-0 bottom-0 z-10 p-5 sm:p-6">
+            <h3 className="text-[27px] font-black leading-tight text-cyan-100/90 drop-shadow-xl sm:text-[34px]">{step.title}</h3>
+            <p className="mt-4 line-clamp-[7] whitespace-pre-wrap text-[15px] leading-[1.72] text-white/90 sm:text-[17px]">
+              {language === "other" && !story.alternateText ? "Bu dil için çeviri henüz eklenmedi." : displayText}
+            </p>
           </div>
         </div>
+        <button type="button" onClick={() => setReaderOpen(true)} className="ml-auto flex items-center gap-2 px-2 py-1 text-[15px] font-black text-fuchsia-500 transition hover:text-fuchsia-400">
+          {story.ctaLabel || "Devamını oku"}
+          <span className="text-xl" aria-hidden="true">→</span>
+        </button>
       </article>
 
       {readerOpen && (

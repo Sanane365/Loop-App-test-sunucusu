@@ -26,6 +26,9 @@ type InteractiveStory = {
   updatedAt: string;
   eventTag?: string;
   theme?: "night" | "ember" | "ocean" | "mint";
+  eventDate?: string;
+  alternateText?: string;
+  ctaLabel?: string;
 };
 
 function readStories(): InteractiveStory[] {
@@ -113,6 +116,9 @@ router.post("/admin/interactive-stories", requireAuth, requireInteractiveAdmin, 
     updatedAt: now,
     eventTag: String(body.eventTag || "").trim().slice(0, 80),
     theme: ["night", "ember", "ocean", "mint"].includes(body.theme) ? body.theme : "night",
+    eventDate: String(body.eventDate || "").trim().slice(0, 40),
+    alternateText: String(body.alternateText || "").trim().slice(0, 2000),
+    ctaLabel: String(body.ctaLabel || "Devamını oku").trim().slice(0, 60),
   };
   const stories = [story, ...readStories()];
   writeStories(stories);
@@ -139,6 +145,9 @@ router.patch("/admin/interactive-stories/:id", requireAuth, requireInteractiveAd
     updatedAt: new Date().toISOString(),
     eventTag: String(body.eventTag ?? current.eventTag ?? "").trim().slice(0, 80),
     theme: ["night", "ember", "ocean", "mint"].includes(body.theme) ? body.theme : (current.theme ?? "night"),
+    eventDate: String(body.eventDate ?? current.eventDate ?? "").trim().slice(0, 40),
+    alternateText: String(body.alternateText ?? current.alternateText ?? "").trim().slice(0, 2000),
+    ctaLabel: String(body.ctaLabel ?? current.ctaLabel ?? "Devamını oku").trim().slice(0, 60),
   };
   writeStories(stories);
   res.json(stories[index]);

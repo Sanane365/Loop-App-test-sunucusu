@@ -14,6 +14,7 @@ import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorat
 import { getStoredVideoMuted, storeVideoMuted } from "@/lib/video-preferences";
 import { revealVideoAfterFrame } from "@/lib/video-visibility";
 import { getListStoriesQueryKey } from "@workspace/api-client-react";
+import { CommentPollCard, CommentPollComposer, isCommentPollDraftValid, type CommentPollDraft } from "@/components/shared/CommentPoll";
 
 function formatCount(n: number): string {
   if (n >= 1000000) return (n / 1000000).toFixed(1).replace(".0", "") + " Mn";
@@ -316,11 +317,15 @@ function CommentBottomSheet({
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [newComment, setNewComment] = useState("");
   const [replyingToId, setReplyingToId] = useState<number | null>(null);
   const [commentLikes, setCommentLikes] = useState<Record<number, { liked: boolean; count: number }>>({});
+  const [commentLikePending, setCommentLikePending] = useState<Record<number, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Set<number>>(new Set());
   const [pinnedCommentIds, setPinnedCommentIds] = useState<Record<number, boolean>>({});
+  const [isCreatingPoll, setIsCreatingPoll] = useState(false);
+  const [pollDraft, setPollDraft] = useState<CommentPollDraft>({ question: "", options: ["", ""] });
   const isPostOwner = !!user && user.id === postOwnerId;
   // Yorum görseli
   const [commentMediaUrl, setCommentMediaUrl] = useState<string | null>(null);
@@ -411,23 +416,35 @@ function CommentBottomSheet({
   };
 
   const handleAddComment = () => {
-    if (!newComment.trim() && !commentMediaUrl) return;
+    if (isCreatingPoll && !isCommentPollDraftValid(pollDraft)) {
+      toast({ title: "Anketi tamamla", description: "Soru ve 2–4 farklı seçenek ekle.", variant: "destructive" });
+      return;
+    }
+    if (!newComment.trim() && !commentMediaUrl && !isCreatingPoll) return;
     createCommentMutation.mutate(
-      { postId, data: { content: newComment, replyToId: replyingToId ?? undefined, mediaUrl: commentMediaUrl, mediaType: "image" } as any },
+      { postId, data: { content: newComment, replyToId: replyingToId ?? undefined, mediaUrl: commentMediaUrl, mediaType: "image", poll: isCreatingPoll ? pollDraft : undefined } as any },
       {
         onSuccess: () => {
           setNewComment("");
           setReplyingToId(null);
           setCommentMediaUrl(null);
+          setIsCreatingPoll(false);
+          setPollDraft({ question: "", options: ["", ""] });
           queryClient.invalidateQueries({ queryKey: getListCommentsQueryKey(postId) });
           queryClient.invalidateQueries({ queryKey: getListPostsQueryKey() });
-        }
+        },
+        onError: (error) => toast({
+          title: "Yorum gönderilemedi",
+          description: error.message || "Lütfen tekrar deneyin.",
+          variant: "destructive",
+        }),
       }
     );
   };
 
   const handleReply = (comment: any) => {
     const prefix = `@${comment.user?.username ?? comment.userId} `;
+    setIsCreatingPoll(false);
     setNewComment(prefix);
     setReplyingToId(comment.id);
     setTimeout(() => {
@@ -438,17 +455,31 @@ function CommentBottomSheet({
   };
 
   const handleToggleCommentLike = async (comment: any) => {
+    if (!user) {
+      toast({ title: "Yorumu beğenmek için giriş yapmalısın", variant: "destructive" });
+      return;
+    }
+    if (commentLikePending[comment.id]) return;
+
     const prev = commentLikes[comment.id] ?? {
       liked: comment.isLiked ?? false,
       count: comment.likeCount ?? 0,
     };
-    const next = { liked: !prev.liked, count: prev.count + (prev.liked ? -1 : 1) };
+    const next = { liked: !prev.liked, count: Math.max(0, prev.count + (prev.liked ? -1 : 1)) };
     setCommentLikes(s => ({ ...s, [comment.id]: next }));
+    setCommentLikePending(s => ({ ...s, [comment.id]: true }));
     try {
       const method = prev.liked ? "DELETE" : "POST";
-      await fetch(`/api/posts/${postId}/comments/${comment.id}/like`, { method });
+      const response = await fetch(`/api/posts/${postId}/comments/${comment.id}/like`, {
+        method,
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Comment like request failed");
     } catch {
       setCommentLikes(s => ({ ...s, [comment.id]: prev }));
+      toast({ title: "Yorum beğenisi kaydedilemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    } finally {
+      setCommentLikePending(s => ({ ...s, [comment.id]: false }));
     }
   };
 
@@ -572,6 +603,15 @@ function CommentBottomSheet({
                             onClick={() => window.open(comment.mediaUrl, "_blank")}
                           />
                         )}
+                        {comment.poll && (
+                          <CommentPollCard
+                            poll={comment.poll}
+                            onVoteSuccess={() => {
+                              void queryClient.invalidateQueries({ queryKey: getListCommentsQueryKey(postId) });
+                              void queryClient.invalidateQueries({ queryKey: getListPostsQueryKey() });
+                            }}
+                          />
+                        )}
                         <div className="flex items-center gap-3 mt-1">
                           <button
                             onClick={() => handleReply(comment)}
@@ -606,10 +646,14 @@ function CommentBottomSheet({
                       </div>
                       <button
                         onClick={() => handleToggleCommentLike(comment)}
-                        className="flex flex-col items-center gap-0.5 flex-shrink-0 mt-0.5 p-1"
+                        type="button"
+                        aria-label={cl.liked ? "Yorum beğenisini kaldır" : "Yorumu beğen"}
+                        aria-pressed={cl.liked}
+                        disabled={commentLikePending[comment.id]}
+                        className={`flex flex-col items-center gap-0.5 flex-shrink-0 mt-0.5 p-1 transition-colors hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-wait disabled:opacity-60 ${cl.liked ? "text-rose-500" : "text-muted-foreground"}`}
                       >
-                        <Heart className={`transition-colors ${isReply ? "w-3.5 h-3.5" : "w-4 h-4"} ${cl.liked ? "fill-red-500 text-red-500" : "text-muted-foreground"}`} />
-                        {cl.count > 0 && <span className="text-[10px] text-muted-foreground">{formatCount(cl.count)}</span>}
+                        <Heart className={`transition-colors ${isReply ? "w-3.5 h-3.5" : "w-4 h-4"} ${cl.liked ? "fill-current" : ""}`} />
+                        <span className="text-[10px]">{formatCount(cl.count)}</span>
                       </button>
                     </div>
                   </div>
@@ -706,6 +750,19 @@ function CommentBottomSheet({
                   <span className="text-[13px] font-bold text-muted-foreground w-4 text-center leading-none">GIF</span>
                   <span>GIF</span>
                 </button>
+                {isPostOwner && !replyingToId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCreatingPoll((value) => !value);
+                      setPlusMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-3 px-4 py-3 hover:bg-accent transition-colors text-sm"
+                  >
+                    <BarChart3 className="w-4 h-4 text-primary" />
+                    <span>{isCreatingPoll ? "Anketi kaldır" : "Anket ekle"}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -741,7 +798,7 @@ function CommentBottomSheet({
           </div>
           <button
             onClick={handleAddComment}
-            disabled={(!newComment.trim() && !commentMediaUrl) || createCommentMutation.isPending}
+            disabled={(!newComment.trim() && !commentMediaUrl && !isCreatingPoll) || createCommentMutation.isPending}
             className="w-9 h-9 rounded-full bg-primary flex items-center justify-center flex-shrink-0 disabled:opacity-40 hover:bg-primary/90 transition-colors shadow"
           >
             {createCommentMutation.isPending
@@ -749,6 +806,12 @@ function CommentBottomSheet({
               : <Send className="w-4 h-4 text-primary-foreground" />}
           </button>
         </div>
+
+        {isCreatingPoll && isPostOwner && !replyingToId && (
+          <div className="px-3 pb-3">
+            <CommentPollComposer value={pollDraft} onChange={setPollDraft} />
+          </div>
+        )}
 
         {/* Safe area bottom padding */}
         <div className="h-safe-area-inset-bottom" style={{ height: "env(safe-area-inset-bottom, 0px)" }} />
@@ -825,14 +888,18 @@ function ShareBottomSheet({
   const shareToStory = async () => {
     try {
       const snippet = (postContent || "Gönderi").slice(0, 60) || "Gönderi";
-      const storyMediaUrl = mediaUrl || buildStorySharePreview({
+      const postMediaUrl = getPostMediaUrls(mediaUrl)[0];
+      const storyMediaUrl = postMediaUrl || buildStorySharePreview({
         kind: "post",
         id: postId,
         title: snippet,
         author: postUser || "Kullanıcı",
       });
-      const storyMediaType = mediaType === "video" ? "video" : "image";
-      const decoratedUrl = `${storyMediaUrl}${storyMediaUrl.includes("?") ? "&" : "?"}story-share=post:${postId}`;
+      const storyMediaType = mediaType === "video" || isVideoMediaUrl(storyMediaUrl) ? "video" : "image";
+      const shareMetadata = `story-share=post:${postId}`;
+      const decoratedUrl = storyMediaUrl.startsWith("data:")
+        ? `${storyMediaUrl}#story-share:post:${postId}`
+        : `${storyMediaUrl}${storyMediaUrl.includes("?") ? "&" : "?"}${shareMetadata}`;
 
       const r = await fetch("/api/stories", {
         method: "POST",
@@ -1035,6 +1102,7 @@ type PostWithPoll = Post & {
   shareCount?: number;
   commentsDisabled?: boolean;
   pinnedProfile?: boolean;
+  hasUnvotedCommentPoll?: boolean;
 };
 
 function OwnerPostMenu({ post }: { post: PostWithPoll }) {
@@ -1359,7 +1427,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           </div>
           <div className="flex items-center justify-between border-t border-amber-900/10 px-4 py-2.5 text-slate-500 sm:px-5">
             <button onClick={handleLike} className="flex items-center gap-1.5 text-xs transition hover:text-rose-500"><Heart className={`h-4 w-4 ${isLiked ? "fill-rose-500 text-rose-500" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
-            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-slate-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
+            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-slate-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}{post.hasUnvotedCommentPoll && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-bold text-primary">Sende oyla</span>}</button>
             <button onClick={handleRepost} className={`flex items-center gap-1.5 text-xs transition hover:text-emerald-600 ${isReposted ? "text-emerald-600" : "text-slate-500"}`} data-testid={`post-repost-${post.id}`}><Repeat2 className="h-4 w-4" />{showRepostCount && <span>{formatCount(repostCount)}</span>}</button>
             <button onClick={handleBookmark} aria-label="Kitabı kaydet" className="flex items-center gap-1.5 transition hover:text-amber-700"><Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-amber-500 text-amber-500" : ""}`} />{!post.hideBookmarkCount && formatCount(bookmarkCount)}</button>
             <button onClick={() => setIsShareOpen(true)} aria-label="Kitabı paylaş" className="flex items-center gap-1.5 transition hover:text-slate-900"><Send className="h-4 w-4" />{formatCount(shareCount)}</button>
@@ -1390,7 +1458,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           <div className="px-4 pb-3 pt-4 sm:px-5"><p className="whitespace-pre-wrap break-words text-sm font-normal leading-6 text-slate-200">{trailerTitle}</p></div>
           <div className="flex items-center justify-between border-t border-white/10 px-4 py-2.5 text-slate-400 sm:px-5">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-400 ${isLiked ? "text-rose-400" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
-            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-white ${post.commentsDisabled ? "cursor-not-allowed text-slate-600" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
+            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-white ${post.commentsDisabled ? "cursor-not-allowed text-slate-600" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}{post.hasUnvotedCommentPoll && <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[9px] font-bold text-violet-200">Sende oyla</span>}</button>
             <button onClick={handleRepost} className={`flex items-center gap-1.5 text-xs transition hover:text-emerald-400 ${isReposted ? "text-emerald-400" : ""}`}><Repeat2 className="h-4 w-4" />{showRepostCount && <span>{formatCount(repostCount)}</span>}</button>
             <button onClick={handleBookmark} aria-label="Fragmanı kaydet" className={`flex items-center gap-1.5 transition hover:text-sky-300 ${isBookmarked ? "text-sky-300" : ""}`}><Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-current" : ""}`} />{!post.hideBookmarkCount && formatCount(bookmarkCount)}</button>
             <button onClick={() => setIsShareOpen(true)} aria-label="Fragmanı paylaş" className="flex items-center gap-1.5 transition hover:text-white"><Send className="h-4 w-4" />{formatCount(shareCount)}</button>
@@ -1432,7 +1500,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           </div>
           <div className="flex items-center justify-between border-t border-[#ead8ab]/70 bg-white/35 px-5 py-3 text-stone-500 sm:px-7">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-500 ${isLiked ? "text-rose-500" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
-            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-stone-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
+            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-stone-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}{post.hasUnvotedCommentPoll && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-bold text-primary">Sende oyla</span>}</button>
             <button onClick={handleRepost} className={`flex items-center gap-1.5 text-xs transition hover:text-emerald-600 ${isReposted ? "text-emerald-600" : ""}`}><Repeat2 className="h-4 w-4" />{showRepostCount && <span>{formatCount(repostCount)}</span>}</button>
             <button onClick={handleBookmark} aria-label="Köşe yazısını kaydet" className={`flex items-center gap-1.5 transition hover:text-slate-900 ${isBookmarked ? "text-slate-900" : ""}`}><Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-current" : ""}`} />{!post.hideBookmarkCount && formatCount(bookmarkCount)}</button>
             <button onClick={() => setIsShareOpen(true)} aria-label="Köşe yazısını paylaş" className="flex items-center gap-1.5 transition hover:text-slate-900"><Send className="h-4 w-4" />{formatCount(shareCount)}</button>
@@ -1462,7 +1530,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
           </div>
           <div className="flex items-center justify-between border-t border-teal-100/80 bg-white/45 px-5 py-3 text-slate-500 sm:px-6">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-500 ${isLiked ? "text-rose-500" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
-            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-teal-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
+            <button onClick={handleCommentsClick} className={`flex items-center gap-1.5 text-xs transition hover:text-slate-900 ${post.commentsDisabled ? "cursor-not-allowed text-teal-300" : ""}`}><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}{post.hasUnvotedCommentPoll && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-bold text-primary">Sende oyla</span>}</button>
             <button onClick={handleRepost} className={`flex items-center gap-1.5 text-xs transition hover:text-emerald-600 ${isReposted ? "text-emerald-600" : ""}`}><Repeat2 className="h-4 w-4" />{showRepostCount && <span>{formatCount(repostCount)}</span>}</button>
             <button onClick={handleBookmark} aria-label="Mikro öyküyü kaydet" className={`flex items-center gap-1.5 transition hover:text-teal-700 ${isBookmarked ? "text-teal-700" : ""}`}><Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-current" : ""}`} />{!post.hideBookmarkCount && formatCount(bookmarkCount)}</button>
             <button onClick={() => setIsShareOpen(true)} aria-label="Mikro öyküyü paylaş" className="flex items-center gap-1.5 transition hover:text-slate-900"><Send className="h-4 w-4" />{formatCount(shareCount)}</button>
@@ -1517,7 +1585,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
 
           <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-muted-foreground sm:px-5">
             <button onClick={handleLike} className={`flex items-center gap-1.5 text-xs transition hover:text-rose-500 ${isLiked ? "text-rose-500" : ""}`}><Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />{post.hideLikeCount ? null : formatCount(likeCount)}</button>
-            <button onClick={handleCommentsClick} className="flex items-center gap-1.5 text-xs transition hover:text-foreground"><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}</button>
+            <button onClick={handleCommentsClick} className="flex items-center gap-1.5 text-xs transition hover:text-foreground"><MessageCircle className="h-4 w-4" />{formatCount(post.commentCount)}{post.hasUnvotedCommentPoll && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-bold text-primary">Sende oyla</span>}</button>
             <button onClick={handleRepost} className={`flex items-center gap-1.5 text-xs transition hover:text-emerald-600 ${isReposted ? "text-emerald-600" : ""}`}><Repeat2 className="h-4 w-4" />{showRepostCount && formatCount(repostCount)}</button>
             <button onClick={handleBookmark} className="flex items-center gap-1.5 text-xs transition hover:text-primary"><Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-primary text-primary" : ""}`} />{!post.hideBookmarkCount && formatCount(bookmarkCount)}</button>
             <button onClick={() => setIsShareOpen(true)} className="flex items-center gap-1.5 text-xs transition hover:text-foreground"><Send className="h-4 w-4" />{formatCount(shareCount)}</button>
@@ -1610,6 +1678,7 @@ export function PostCard({ post: postRaw, onViewRecorded }: { post: Post; onView
             >
               <MessageCircle className="w-7 h-7 text-white drop-shadow-lg" />
               <span className="text-white text-xs font-medium drop-shadow">{formatCount(post.commentCount)}</span>
+              {post.hasUnvotedCommentPoll && <span className="whitespace-nowrap rounded-full bg-primary/85 px-2 py-1 text-[9px] font-bold text-white shadow-lg">Sende oyla</span>}
             </button>
 
             {/* Share/Repost */}

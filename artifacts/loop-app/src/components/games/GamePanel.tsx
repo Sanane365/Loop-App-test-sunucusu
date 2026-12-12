@@ -8,7 +8,7 @@
  * Boyutlandırma: height: 100dvh + fixed flex layout → asla büyüyüp küçülmez.
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { createContext, memo, useState, useEffect, useCallback, useContext, useRef } from "react";
 import { X, Trophy, Flame, ArrowLeft } from "lucide-react";
 import WordleGame from "./WordleGame";
 import XoxGame from "./XoxGame";
@@ -31,9 +31,20 @@ interface ScoreRow {
   lastAttempts:   number | null;
 }
 
+interface DmGameRecord {
+  highScore: number;
+  wins: number;
+  bestStreak: number;
+  lastPlayedDate: string | null;
+  lastResult: "won" | "lost" | null;
+  lastAttempts: number | null;
+}
+
 interface Props {
   isOpen:  boolean;
   onClose: () => void;
+  onHighScoreSaved?: () => void;
+  scoreScope?: "global" | "dm";
   me:      Player;
   other:   Player | null;
   initialGameId?: number | null;
@@ -45,8 +56,66 @@ const EMPTY_SCORE: ScoreRow = {
   lastPlayedDate: null, lastResult: null, lastAttempts: null,
 };
 
+const EMPTY_DM_RECORD: DmGameRecord = {
+  highScore: 0,
+  wins: 0,
+  bestStreak: 0,
+  lastPlayedDate: null,
+  lastResult: null,
+  lastAttempts: null,
+};
+
+const GameHighScoreContext = createContext<((gameSlug: string, score: number) => void) | null>(null);
+
+function useGameHighScore(gameSlug: string, score: number, gameEnded: boolean) {
+  const saveHighScore = useContext(GameHighScoreContext);
+  const submittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!gameEnded) {
+      submittedRef.current = false;
+      return;
+    }
+    if (!saveHighScore || score <= 0 || submittedRef.current) return;
+    submittedRef.current = true;
+    saveHighScore(gameSlug, score);
+  }, [gameEnded, gameSlug, saveHighScore, score]);
+}
+
 /* ── Oyun kartları tanımı ─────────────────────────────────────────────── */
 const GAME_CARDS = [
+  {
+    id:       "street" as const,
+    emoji:    "🏎️",
+    title:    "Loop Sokak Yarışı",
+    subtitle: "Engelleri aş",
+    color:    "#ef4444",
+    active:   true,
+  },
+  {
+    id:       "rhythm" as const,
+    emoji:    "🎵",
+    title:    "Müzik Ritmi",
+    subtitle: "Ritme dokun",
+    color:    "#ec4899",
+    active:   true,
+  },
+  {
+    id:       "tunnel" as const,
+    emoji:    "🚇",
+    title:    "Tünel Kaçışı",
+    subtitle: "Tüneli aş",
+    color:    "#06b6d4",
+    active:   true,
+  },
+  {
+    id:       "dino" as const,
+    emoji:    "🐎",
+    title:    "At Koşusu",
+    subtitle: "Engelleri aş",
+    color:    "#0ea5e9",
+    active:   true,
+  },
   {
     id:       "flappy" as const,
     emoji:    "🐤",
@@ -283,6 +352,7 @@ function WordPuzzleGame() {
   const [guess, setGuess] = useState("");
   const [feedback, setFeedback] = useState("Harfleri doğru sıraya koyup kelimeyi bul.");
   const [finished, setFinished] = useState(false);
+  useGameHighScore("puzzle", score, finished);
   const [lives, setLives] = useState(TOTAL_LIVES);
   const [timeLeft, setTimeLeft] = useState(QUESTION_TIME_MS);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -489,6 +559,7 @@ function EmojiRushGame() {
   const [timeLeft, setTimeLeft] = useState(20);
   const [message, setMessage] = useState("Hedef emojiyi bul ve tıkla!");
   const [isPlaying, setIsPlaying] = useState(true);
+  useGameHighScore("emoji", score, !isPlaying);
 
   const getBoardSize = (nextScore: number) => Math.min(3 + Math.floor(nextScore / 2), 6);
 
@@ -634,6 +705,7 @@ function SpeedTapGame() {
   const [startTime, setStartTime] = useState<number | null>(null);
   const [reactionTime, setReactionTime] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("tap", score, finished);
   const [showMissed, setShowMissed] = useState(false);
 
   const MAX_ROUNDS = 15;
@@ -861,6 +933,7 @@ function QuickMathGame() {
   const [timeLeft, setTimeLeft] = useState(10);
   const [message, setMessage] = useState("Doğru cevabı seç");
   const [finished, setFinished] = useState(false);
+  useGameHighScore("math", score, finished);
 
   const nextRound = useCallback((customMessage?: string) => {
     const nextQuestion = buildQuestion();
@@ -1002,6 +1075,7 @@ function MemoryGame() {
   const [moves, setMoves] = useState(0);
   const [matchedPairs, setMatchedPairs] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("memory", Math.max(1, 1000 - moves), finished);
 
   const resetBoard = () => {
     setCards(buildDeck());
@@ -1108,6 +1182,7 @@ function TargetGame() {
   const [message, setMessage] = useState("1 ile 100 arasında bir sayı tahmin et.");
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("target", score, finished);
 
   const resetRound = useCallback(() => {
     setTarget(Math.floor(Math.random() * 100) + 1);
@@ -1209,6 +1284,7 @@ function FallingCatchGame() {
   const [bombHit, setBombHit] = useState(false);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("catch", score, finished);
   const containerRef = useRef<HTMLDivElement>(null);
   const basketRef = useRef<HTMLDivElement>(null);
   
@@ -1441,6 +1517,7 @@ function TileBlitzGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("blitz", score, finished);
   const [message, setMessage] = useState("Hazırlanıyor...");
 
   const GRID_SIZE = 4;
@@ -1590,6 +1667,7 @@ function LetterDashGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("letter", score, finished);
   const [message, setMessage] = useState("Harfleri yaz!");
   const [letterDisplay, setLetterDisplay] = useState("");
   const [letterLifetime, setLetterLifetime] = useState(3);
@@ -1764,12 +1842,838 @@ function LetterDashGame() {
   );
 }
 
+function MusicRhythmGame() {
+  type Lane = 0 | 1 | 2 | 3;
+  type Note = { id: number; lane: Lane; y: number };
+  const laneKeys = ["D", "F", "J", "K"];
+  const laneColors = ["#f43f5e", "#f59e0b", "#22c55e", "#3b82f6"];
+  const [started, setStarted] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [score, setScore] = useState(0);
+  const [combo, setCombo] = useState(0);
+  const [bestCombo, setBestCombo] = useState(0);
+  const [misses, setMisses] = useState(0);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [feedback, setFeedback] = useState("Başlamak için ritmi başlat");
+  const [activeLane, setActiveLane] = useState<number | null>(null);
+  const scoreRef = useRef(0);
+  const comboRef = useRef(0);
+  const missesRef = useRef(0);
+  const noteIdRef = useRef(0);
+  const timeLeftRef = useRef(45);
+  const [timeLeft, setTimeLeft] = useState(45);
+  useGameHighScore("rhythm", score, finished);
+
+  const resetGame = useCallback(() => {
+    setStarted(false);
+    setFinished(false);
+    setScore(0);
+    setCombo(0);
+    setBestCombo(0);
+    setMisses(0);
+    setNotes([]);
+    setFeedback("Başlamak için ritmi başlat");
+    setActiveLane(null);
+    scoreRef.current = 0;
+    comboRef.current = 0;
+    missesRef.current = 0;
+    noteIdRef.current = 0;
+    timeLeftRef.current = 45;
+    setTimeLeft(45);
+  }, []);
+
+  const startGame = useCallback(() => {
+    if (finished) resetGame();
+    setStarted(true);
+    setFeedback("Ritmi yakala!");
+  }, [finished, resetGame]);
+
+  useEffect(() => {
+    if (!started || finished) return;
+    let frame = 0;
+    let previous = performance.now();
+    let spawnAccumulator = 0;
+
+    const animate = (time: number) => {
+      const delta = Math.min((time - previous) / 16.67, 2);
+      previous = time;
+      spawnAccumulator += delta;
+
+      setNotes(current => {
+        let next = current
+          .map(note => ({ ...note, y: note.y + (0.75 + Math.min(scoreRef.current / 700, 0.9)) * delta }))
+          .filter(note => {
+            if (note.y < 108) return true;
+            missesRef.current += 1;
+            setMisses(missesRef.current);
+            comboRef.current = 0;
+            setCombo(0);
+            setFeedback("Kaçırdın!");
+            return false;
+          });
+
+        if (spawnAccumulator >= 44 - Math.min(scoreRef.current / 12, 16)) {
+          spawnAccumulator = 0;
+          noteIdRef.current += 1;
+          next = [...next, {
+            id: noteIdRef.current,
+            lane: Math.floor(Math.random() * 4) as Lane,
+            y: -8,
+          }];
+        }
+        return next;
+      });
+
+      frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [finished, started]);
+
+  useEffect(() => {
+    if (!started || finished) return;
+    const timer = window.setInterval(() => {
+      timeLeftRef.current -= 1;
+      setTimeLeft(timeLeftRef.current);
+      if (timeLeftRef.current <= 0) {
+        window.clearInterval(timer);
+        setFinished(true);
+        setFeedback("Süre doldu");
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [finished, started]);
+
+  const hitLane = useCallback((lane: Lane) => {
+    if (!started) {
+      startGame();
+      return;
+    }
+    if (finished) return;
+
+    setActiveLane(lane);
+    window.setTimeout(() => setActiveLane(current => current === lane ? null : current), 120);
+
+    const candidates = notes
+      .filter(note => note.lane === lane)
+      .map(note => ({ note, distance: Math.abs(note.y - 88) }))
+      .sort((a, b) => a.distance - b.distance);
+    const match = candidates[0];
+
+    if (!match || match.distance > 10) {
+      comboRef.current = 0;
+      setCombo(0);
+      missesRef.current += 1;
+      setMisses(missesRef.current);
+      setFeedback("Erken / Geç");
+      return;
+    }
+
+    const perfect = match.distance <= 4;
+    const gained = perfect ? 100 : 60;
+    scoreRef.current += gained + Math.min(comboRef.current * 2, 40);
+    comboRef.current += 1;
+    setScore(scoreRef.current);
+    setCombo(comboRef.current);
+    setBestCombo(current => Math.max(current, comboRef.current));
+    setFeedback(perfect ? "Perfect!" : "Good!");
+    setNotes(current => current.filter(note => note.id !== match.note.id));
+  }, [finished, notes, started, startGame]);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      const lane = laneKeys.findIndex(key => key.toLowerCase() === event.key.toLowerCase());
+      if (lane >= 0) {
+        event.preventDefault();
+        hitLane(lane as Lane);
+      }
+      if (event.code === "Space" && !started) {
+        event.preventDefault();
+        startGame();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [hitLane, startGame, started]);
+
+  const accuracy = 45 - missesRef.current > 0
+    ? Math.round(((45 - missesRef.current) / 45) * 100)
+    : 0;
+
+  return (
+    <div className="relative flex h-full min-h-[420px] flex-col gap-3 overflow-hidden rounded-3xl border border-pink-300/30 bg-[linear-gradient(145deg,#170b35,#30105f,#0f172a)] p-3 text-white shadow-2xl md:gap-4 md:p-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-pink-200/80">Müzik Ritmi</p>
+          <h3 className="text-xl font-black">Ritme dokun</h3>
+        </div>
+        <div className="text-right">
+          <div className="rounded-full bg-pink-500/20 px-2.5 py-1 text-xs font-black text-pink-100">Skor: {score}</div>
+          <p className="mt-1 text-[10px] font-bold text-pink-200/70">{timeLeft}s · Kombo {combo}</p>
+        </div>
+      </div>
+
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-pink-200/20 bg-slate-950/70">
+        <div className="pointer-events-none absolute inset-0 opacity-30" style={{ backgroundImage: "linear-gradient(rgba(236,72,153,.16) 1px,transparent 1px),linear-gradient(90deg,rgba(236,72,153,.12) 1px,transparent 1px)", backgroundSize: "24px 24px" }} />
+        <div className="grid h-full grid-cols-4">
+          {[0, 1, 2, 3].map(lane => (
+            <div key={lane} className="relative border-r border-pink-200/10 last:border-r-0">
+              {notes.filter(note => note.lane === lane).map(note => (
+                <div
+                  key={note.id}
+                  className="absolute left-1/2 h-10 w-[70%] -translate-x-1/2 rounded-xl border-2 border-white/50 shadow-[0_0_18px_rgba(236,72,153,.5)]"
+                  style={{ top: `${note.y}%`, background: `linear-gradient(135deg,${laneColors[lane]},${laneColors[(lane + 1) % 4]})` }}
+                />
+              ))}
+              <button
+                type="button"
+                aria-label={`${laneKeys[lane]} ritim tuşu`}
+                onPointerDown={event => { event.stopPropagation(); hitLane(lane as Lane); }}
+                className="absolute bottom-2 left-1/2 z-20 h-14 w-[72%] -translate-x-1/2 rounded-2xl border-2 text-sm font-black text-white transition active:scale-95"
+                style={{
+                  borderColor: activeLane === lane ? "#fff" : `${laneColors[lane]}88`,
+                  background: activeLane === lane ? laneColors[lane] : `${laneColors[lane]}33`,
+                  boxShadow: activeLane === lane ? `0 0 26px ${laneColors[lane]}aa` : "none",
+                }}
+              >
+                {laneKeys[lane]}
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="pointer-events-none absolute bottom-[68px] left-0 right-0 h-1 bg-white/70 shadow-[0_0_18px_rgba(255,255,255,.8)]" />
+
+        {!started && !finished && (
+          <button type="button" onPointerDown={event => { event.stopPropagation(); startGame(); }} className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/55">
+            <span className="rounded-full bg-pink-500 px-5 py-3 text-sm font-black shadow-[0_12px_35px_rgba(236,72,153,.35)]">Ritmi Başlat</span>
+          </button>
+        )}
+
+        {finished && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/75 text-center">
+            <p className="text-2xl font-black">Sahne tamamlandı</p>
+            <p className="mt-1 text-sm text-pink-100">Skor: {score} · Doğruluk: %{accuracy}</p>
+            <p className="mt-1 text-xs text-pink-200/70">En iyi kombo: {bestCombo}</p>
+            <button type="button" onPointerDown={event => { event.stopPropagation(); resetGame(); }} className="mt-3 rounded-full bg-pink-500 px-4 py-2 text-sm font-black">Tekrar oyna</button>
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between rounded-2xl bg-black/20 px-3 py-2 text-xs">
+        <span className="font-bold text-pink-100">{feedback}</span>
+        <span className="text-pink-200/70">Kaçırma: {misses}</span>
+      </div>
+    </div>
+  );
+}
+
+function LoopStreetRaceGame() {
+  type StreetItem = { id: number; lane: 0 | 1 | 2; y: number; kind: "car" | "coin" | "barrier" };
+  const laneX = ["16.67%", "50%", "83.33%"];
+  const [started, setStarted] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [lane, setLane] = useState<0 | 1 | 2>(1);
+  const [score, setScore] = useState(0);
+  const [coins, setCoins] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [items, setItems] = useState<StreetItem[]>([]);
+  const scoreRef = useRef(0);
+  const coinsRef = useRef(0);
+  const laneRef = useRef<0 | 1 | 2>(1);
+  const itemIdRef = useRef(0);
+  const hitRef = useRef(false);
+  useGameHighScore("street", score, finished);
+
+  const resetGame = useCallback(() => {
+    setStarted(false);
+    setFinished(false);
+    setLane(1);
+    laneRef.current = 1;
+    setScore(0);
+    setCoins(0);
+    setSpeed(1);
+    setItems([]);
+    scoreRef.current = 0;
+    coinsRef.current = 0;
+    itemIdRef.current = 0;
+    hitRef.current = false;
+  }, []);
+
+  const moveLane = useCallback((direction: -1 | 1) => {
+    if (finished) return;
+    setStarted(true);
+    const next = Math.max(0, Math.min(2, laneRef.current + direction)) as 0 | 1 | 2;
+    laneRef.current = next;
+    setLane(next);
+  }, [finished]);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.code === "ArrowLeft" || event.code === "KeyA") {
+        event.preventDefault();
+        moveLane(-1);
+      }
+      if (event.code === "ArrowRight" || event.code === "KeyD") {
+        event.preventDefault();
+        moveLane(1);
+      }
+      if (event.code === "Space" && !started) {
+        event.preventDefault();
+        setStarted(true);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [moveLane, started]);
+
+  useEffect(() => {
+    if (!started || finished) return;
+    let frame = 0;
+    let previous = performance.now();
+    let spawnAccumulator = 0;
+
+    const animate = (time: number) => {
+      const delta = Math.min((time - previous) / 16.67, 2);
+      previous = time;
+      spawnAccumulator += delta;
+      const currentSpeed = Math.min(1.2 + scoreRef.current * 0.018, 3.2);
+      setSpeed(currentSpeed);
+
+      setItems(current => {
+        let next = current
+          .map(item => ({ ...item, y: item.y + currentSpeed * delta * 1.08 }))
+          .filter(item => item.y < 112);
+
+        if (spawnAccumulator >= Math.max(26, 48 - scoreRef.current * 0.12)) {
+          spawnAccumulator = 0;
+          itemIdRef.current += 1;
+          const random = Math.random();
+          const kind: StreetItem["kind"] = random < 0.18 ? "coin" : random < 0.62 ? "barrier" : "car";
+          next = [...next, {
+            id: itemIdRef.current,
+            lane: Math.floor(Math.random() * 3) as 0 | 1 | 2,
+            y: -12,
+            kind,
+          }];
+        }
+
+        next.forEach(item => {
+          if (item.lane !== laneRef.current || item.y < 68 || item.y > 91) return;
+          if (item.kind === "coin") {
+            coinsRef.current += 1;
+            scoreRef.current += 5;
+            setCoins(coinsRef.current);
+            setScore(scoreRef.current);
+            item.y = 120;
+            return;
+          }
+          if (!hitRef.current) {
+            hitRef.current = true;
+            setFinished(true);
+          }
+        });
+        next = next.filter(item => item.y < 112);
+        return next;
+      });
+
+      scoreRef.current += delta * 0.018;
+      setScore(Math.floor(scoreRef.current));
+      frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [finished, started]);
+
+  const mapTheme = score >= 120
+    ? "from-violet-950 via-slate-950 to-fuchsia-950"
+    : score >= 60
+      ? "from-cyan-950 via-slate-950 to-blue-950"
+      : "from-slate-950 via-slate-900 to-red-950";
+
+  return (
+    <div className={`relative flex h-full min-h-[420px] flex-col gap-3 overflow-hidden rounded-3xl border border-red-300/30 bg-gradient-to-br ${mapTheme} p-3 text-white shadow-2xl md:gap-4 md:p-4`}>
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-red-200/80">
+            {score >= 120 ? "Neon Gece" : score >= 60 ? "Loop Sahil" : "Loop Sokak Yarışı"}
+          </p>
+          <h3 className="text-xl font-black">Şerit değiştir</h3>
+        </div>
+        <div className="flex gap-2">
+          <div className="rounded-full bg-amber-400/15 px-2.5 py-1 text-xs font-black text-amber-200">🪙 {coins}</div>
+          <div className="rounded-full bg-red-500/20 px-2.5 py-1 text-xs font-black text-red-100">Skor: {score}</div>
+        </div>
+      </div>
+
+      <div className="relative min-h-0 flex-1 touch-none overflow-hidden rounded-2xl border border-red-200/20 bg-slate-950">
+        <div className="absolute inset-y-0 left-1/2 w-[5px] -translate-x-1/2 bg-[linear-gradient(180deg,#fff_0,#fff_18px,transparent_18px,transparent_36px)] bg-[length:100%_36px] opacity-50" />
+        <div className="absolute inset-y-0 left-[16.67%] w-px bg-white/20" />
+        <div className="absolute inset-y-0 right-[16.67%] w-px bg-white/20" />
+        <div className="absolute inset-y-0 left-0 w-1/6 border-r border-dashed border-red-400/30 bg-red-950/20" />
+        <div className="absolute inset-y-0 right-0 w-1/6 border-l border-dashed border-red-400/30 bg-red-950/20" />
+
+        {items.map(item => (
+          item.kind === "coin" ? (
+            <div
+              key={item.id}
+              className="absolute z-10 flex h-9 w-9 items-center justify-center rounded-full border-2 border-yellow-200 bg-yellow-400 text-base shadow-[0_0_18px_rgba(250,204,21,.75)]"
+              style={{ left: laneX[item.lane], top: `${item.y}%`, transform: "translate(-50%, -50%)" }}
+            >
+              🪙
+            </div>
+          ) : item.kind === "barrier" ? (
+            <div
+              key={item.id}
+              className="absolute z-10 h-12 w-16 rounded-lg border-2 border-orange-100/70 bg-[repeating-linear-gradient(135deg,#ef4444_0,#ef4444_8px,#fff_8px,#fff_16px)] shadow-lg"
+              style={{ left: laneX[item.lane], top: `${item.y}%`, transform: "translate(-50%, -50%)" }}
+            />
+          ) : (
+            <div
+              key={item.id}
+              className="absolute z-10 flex h-16 w-12 items-center justify-center rounded-xl border-2 border-slate-300/50 bg-gradient-to-b from-slate-700 to-slate-950 text-3xl shadow-xl"
+              style={{ left: laneX[item.lane], top: `${item.y}%`, transform: "translate(-50%, -50%)" }}
+            >
+              🚗
+            </div>
+          )
+        ))}
+
+        <div
+          className="absolute z-20 flex h-20 w-14 items-center justify-center rounded-2xl border-2 border-red-100/80 bg-gradient-to-b from-red-500 to-red-900 text-4xl shadow-[0_12px_30px_rgba(239,68,68,.55)] transition-all duration-150"
+          style={{ left: laneX[lane], bottom: "7%", transform: "translateX(-50%)" }}
+        >
+          🏎️
+        </div>
+
+        {finished && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/75 text-center">
+            <p className="text-2xl font-black">Yarış sona erdi</p>
+            <p className="mt-1 text-sm text-red-100">Skor: {score} · Para: {coins}</p>
+            <button type="button" onPointerDown={event => { event.stopPropagation(); resetGame(); }} className="mt-3 rounded-full bg-red-500 px-4 py-2 text-sm font-black">Tekrar yarışı</button>
+          </div>
+        )}
+
+        {!started && !finished && (
+          <button type="button" onPointerDown={event => { event.stopPropagation(); setStarted(true); }} className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/55">
+            <span className="rounded-full bg-red-500 px-5 py-3 text-sm font-black shadow-[0_12px_35px_rgba(239,68,68,.35)]">Yarışı Başlat</span>
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" aria-label="Sola geç" disabled={lane === 0 || finished} onPointerDown={event => { event.stopPropagation(); moveLane(-1); }} className="rounded-2xl border border-red-300/30 bg-red-500/15 py-3 text-xl font-black disabled:opacity-30">←</button>
+        <button type="button" aria-label="Sağa geç" disabled={lane === 2 || finished} onPointerDown={event => { event.stopPropagation(); moveLane(1); }} className="rounded-2xl border border-red-300/30 bg-red-500/15 py-3 text-xl font-black disabled:opacity-30">→</button>
+      </div>
+    </div>
+  );
+}
+
+function TunnelEscapeGame() {
+  const [started, setStarted] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [score, setScore] = useState(0);
+  const [playerY, setPlayerY] = useState(50);
+  const [gates, setGates] = useState<Array<{ id: number; x: number; gapY: number; gapSize: number }>>([
+    { id: 1, x: 100, gapY: 50, gapSize: 38 },
+  ]);
+  const playerYRef = useRef(50);
+  const targetYRef = useRef(50);
+  const scoreRef = useRef(0);
+  const gateIdRef = useRef(1);
+  const hitRef = useRef(false);
+  useGameHighScore("tunnel", score, finished);
+
+  const resetGame = useCallback(() => {
+    setStarted(false);
+    setFinished(false);
+    setScore(0);
+    setPlayerY(50);
+    playerYRef.current = 50;
+    targetYRef.current = 50;
+    scoreRef.current = 0;
+    gateIdRef.current = 1;
+    hitRef.current = false;
+    setGates([{ id: 1, x: 100, gapY: 50, gapSize: 38 }]);
+  }, []);
+
+  const startAndMove = useCallback((y: number) => {
+    if (finished) {
+      resetGame();
+      return;
+    }
+    setStarted(true);
+    targetYRef.current = Math.max(8, Math.min(92, y));
+  }, [finished, resetGame]);
+
+  useEffect(() => {
+    if (!started || finished) return;
+    let frame = 0;
+    let previous = performance.now();
+
+    const animate = (time: number) => {
+      const delta = Math.min((time - previous) / 16.67, 2);
+      previous = time;
+
+      const difference = targetYRef.current - playerYRef.current;
+      const nextY = playerYRef.current + difference * Math.min(0.16 * delta, 0.32);
+      playerYRef.current = nextY;
+      setPlayerY(nextY);
+
+      setGates(current => {
+        const speed = Math.min(1.05 + scoreRef.current * 0.009, 2.15);
+        let next = current
+          .map(gate => ({ ...gate, x: gate.x - speed * delta }))
+          .filter(gate => gate.x > -15);
+
+        if (next.length === 0 || next[next.length - 1].x < 52) {
+          gateIdRef.current += 1;
+          const gapSize = Math.max(24, 38 - scoreRef.current * 0.08);
+          const gapY = 22 + Math.random() * 56;
+          next = [...next, {
+            id: gateIdRef.current,
+            x: 104 + Math.random() * 18,
+            gapY,
+            gapSize,
+          }];
+        }
+
+        const passed = current.some(gate => gate.x >= 18 && gate.x - speed * delta < 18);
+        if (passed) {
+          scoreRef.current += 1;
+          setScore(scoreRef.current);
+        }
+
+        const hit = next.some(gate =>
+          gate.x > 12 && gate.x < 24 &&
+          (nextY < gate.gapY - gate.gapSize / 2 + 3 ||
+            nextY > gate.gapY + gate.gapSize / 2 - 3),
+        );
+        if (hit && !hitRef.current) {
+          hitRef.current = true;
+          setFinished(true);
+        }
+        return next;
+      });
+
+      frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [finished, started]);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.code === "ArrowUp" || event.code === "KeyW") {
+        event.preventDefault();
+        startAndMove(targetYRef.current - 14);
+      }
+      if (event.code === "ArrowDown" || event.code === "KeyS") {
+        event.preventDefault();
+        startAndMove(targetYRef.current + 14);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [startAndMove]);
+
+  const handlePointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect) return;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    startAndMove(y);
+  };
+
+  const mapClass = score >= 70
+    ? "from-violet-950 via-slate-950 to-fuchsia-950"
+    : score >= 35
+      ? "from-cyan-950 via-slate-950 to-blue-950"
+      : "from-slate-950 via-slate-900 to-cyan-950";
+
+  return (
+    <div
+      className={`relative flex h-full min-h-[420px] flex-col gap-3 overflow-hidden rounded-3xl border border-cyan-300/30 bg-gradient-to-br ${mapClass} p-3 text-white shadow-2xl outline-none md:gap-4 md:p-4`}
+      role="application"
+      aria-label="Tünel Kaçışı oyun alanı"
+    >
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-cyan-200/80">
+            {score >= 70 ? "Neon Tüneli" : score >= 35 ? "Su Altı Tüneli" : "Tünel Kaçışı"}
+          </p>
+          <h3 className="text-xl font-black">Açıklığı bul</h3>
+        </div>
+        <div className="rounded-full bg-cyan-500/20 px-2.5 py-1 text-xs font-black text-cyan-100">Skor: {score}</div>
+      </div>
+
+      <div
+        className="relative min-h-0 flex-1 touch-none overflow-hidden rounded-2xl border border-cyan-200/20 bg-slate-950"
+        onPointerDown={handlePointer}
+        onPointerMove={event => { if (event.buttons === 1) handlePointer(event); }}
+      >
+        <div className="pointer-events-none absolute inset-0 opacity-40" style={{ backgroundImage: "linear-gradient(rgba(34,211,238,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(34,211,238,.08) 1px,transparent 1px)", backgroundSize: "28px 28px" }} />
+        <div className="pointer-events-none absolute inset-y-0 left-[18%] w-px bg-cyan-300/30" />
+        <div
+          className="absolute z-10 flex h-11 w-14 items-center justify-center rounded-full border-2 border-cyan-100/70 bg-cyan-400/30 text-3xl shadow-[0_0_24px_rgba(34,211,238,.65)]"
+          style={{ left: "18%", top: `${playerY}%`, transform: "translate(-50%, -50%)" }}
+        >
+          🚀
+        </div>
+
+        {gates.map(gate => (
+          <div key={gate.id} className="absolute inset-y-0 z-10" style={{ left: `${gate.x}%`, width: 24 }}>
+            <div
+              className="absolute left-0 right-0 top-0 border-b-4 border-cyan-300/50 bg-gradient-to-b from-cyan-950 to-cyan-700/80"
+              style={{ height: `${gate.gapY - gate.gapSize / 2}%` }}
+            />
+            <div
+              className="absolute left-0 right-0 bottom-0 border-t-4 border-cyan-300/50 bg-gradient-to-t from-cyan-950 to-cyan-700/80"
+              style={{ height: `${100 - (gate.gapY + gate.gapSize / 2)}%` }}
+            />
+          </div>
+        ))}
+
+        {finished && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/70 text-center">
+            <p className="text-2xl font-black">Tünel başarısız</p>
+            <p className="mt-1 text-sm text-cyan-100">Skor: {score}</p>
+            <button type="button" onPointerDown={event => { event.stopPropagation(); resetGame(); }} className="mt-3 rounded-full bg-cyan-500 px-4 py-2 text-sm font-black">Tekrar oyna</button>
+          </div>
+        )}
+
+        {!started && !finished && (
+          <p className="pointer-events-none absolute bottom-3 left-0 right-0 text-center text-xs font-bold text-cyan-100/70">Dokunarak yukarı–aşağı hareket et</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DinoRunGame() {
+  const [started, setStarted] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [score, setScore] = useState(0);
+  const [jumpHeight, setJumpHeight] = useState(0);
+  const [crouching, setCrouching] = useState(false);
+  const [obstacles, setObstacles] = useState<Array<{ id: number; x: number; type: "fence" | "crow" }>>([
+    { id: 1, x: 108, type: "fence" },
+  ]);
+  const jumpHeightRef = useRef(0);
+  const velocityRef = useRef(0);
+  const obstacleIdRef = useRef(1);
+  const scoreRef = useRef(0);
+  const hitRef = useRef(false);
+  const crouchingRef = useRef(false);
+  useGameHighScore("dino", score, finished);
+
+  const resetGame = useCallback(() => {
+    setStarted(false);
+    setFinished(false);
+    setScore(0);
+    setJumpHeight(0);
+    jumpHeightRef.current = 0;
+    velocityRef.current = 0;
+    obstacleIdRef.current = 1;
+    scoreRef.current = 0;
+    hitRef.current = false;
+    crouchingRef.current = false;
+    setCrouching(false);
+    setObstacles([{ id: 1, x: 108, type: "fence" }]);
+  }, []);
+
+  const jump = useCallback(() => {
+    if (finished) {
+      resetGame();
+      return;
+    }
+    setStarted(true);
+    setCrouching(false);
+    crouchingRef.current = false;
+    if (jumpHeightRef.current < 1) velocityRef.current = 26;
+  }, [finished, resetGame]);
+
+  useEffect(() => {
+    if (!started || finished) return;
+    let frame = 0;
+    let previous = performance.now();
+    const animate = (time: number) => {
+      const delta = Math.min((time - previous) / 16.67, 2);
+      previous = time;
+
+      velocityRef.current -= 2.1 * delta;
+      let nextJump = jumpHeightRef.current + velocityRef.current * delta * 0.18;
+      if (nextJump < 0) {
+        nextJump = 0;
+        velocityRef.current = 0;
+      }
+      jumpHeightRef.current = nextJump;
+      setJumpHeight(nextJump);
+
+      setObstacles(current => {
+        const speed = Math.min(1.15 + scoreRef.current * 0.012, 2.35);
+        let next = current
+          .map(obstacle => ({ ...obstacle, x: obstacle.x - speed * delta }))
+          .filter(obstacle => obstacle.x > -12);
+
+        if (next.length === 0 || next[next.length - 1].x < 55) {
+          obstacleIdRef.current += 1;
+          const widthGap = 24 + Math.random() * 35;
+          let type: "fence" | "crow" = "fence";
+          if (scoreRef.current >= 70) {
+            type = Math.random() < 0.38 ? "crow" : "fence";
+          }
+          next = [...next, { id: obstacleIdRef.current, x: 108 + widthGap, type }];
+        }
+
+        const passed = current.some(obstacle => obstacle.x >= 16 && obstacle.x - speed * delta < 16);
+        if (passed) {
+          scoreRef.current += 1;
+          setScore(scoreRef.current);
+        }
+
+        const hit = next.some(obstacle => {
+          const overlapsHorse = obstacle.x >= 13 && obstacle.x <= 17;
+          if (!overlapsHorse) return false;
+          if (obstacle.type === "crow") {
+            return !crouchingRef.current;
+          }
+          return jumpHeightRef.current < 12;
+        });
+        if (hit && !hitRef.current) {
+          hitRef.current = true;
+          setFinished(true);
+        }
+        return next;
+      });
+
+      frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [finished, started]);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.code === "Space" || event.code === "ArrowUp") {
+        event.preventDefault();
+        jump();
+      }
+      if (event.code === "ArrowDown") {
+        event.preventDefault();
+        if (!finished) {
+          crouchingRef.current = true;
+          setCrouching(true);
+        }
+      }
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === "ArrowDown") {
+        crouchingRef.current = false;
+        setCrouching(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [jump, finished]);
+
+  return (
+    <div
+      className="flex h-full min-h-[420px] flex-col gap-3 rounded-3xl border border-emerald-300/30 bg-emerald-500/10 p-3 text-white shadow-2xl outline-none md:gap-4 md:p-4"
+      onPointerDown={jump}
+      role="button"
+      tabIndex={0}
+      aria-label="At Koşusu oyun alanı"
+    >
+      <div className="flex items-center justify-between">
+        <div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-sky-200/80">{score >= 130 ? "Gece Mavi" : score >= 70 ? "Yeşil Orman" : score >= 30 ? "Yayla Parkuru" : "At Koşusu"}</p><h3 className="text-xl font-black">{score >= 70 ? "Kargalara eğil" : "Engelleri aş"}</h3></div>
+        <div className="rounded-full bg-sky-500/20 px-2.5 py-1 text-xs font-black text-sky-100">Skor: {score}</div>
+      </div>
+
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-sky-200/30"
+        style={{
+          background: score >= 130
+            ? "linear-gradient(180deg,#312e81 0%,#1e293b 58%,#4d7c0f 58%,#365314 100%)"
+            : score >= 70
+              ? "linear-gradient(180deg,#7dd3fc 0%,#d9f99d 58%,#65a30d 58%,#3f6212 100%)"
+              : score >= 30
+                ? "linear-gradient(180deg,#bae6fd 0%,#ecfccb 58%,#84cc16 58%,#4d7c0f 100%)"
+                : "linear-gradient(180deg,#bfdbfe 0%,#e0f2fe 68%,#fef3c7 68%)",
+        }}
+      >
+        {score >= 30 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-[24%] h-[34%] opacity-80" style={{ backgroundImage: "radial-gradient(circle at 12% 100%,#166534 0 12%,transparent 13%),radial-gradient(circle at 38% 100%,#15803d 0 18%,transparent 19%),radial-gradient(circle at 67% 100%,#166534 0 16%,transparent 17%),radial-gradient(circle at 88% 100%,#15803d 0 20%,transparent 21%)" }} />
+        )}
+        {score >= 70 && (
+          <>
+            <div className="absolute left-[8%] top-[16%] text-2xl opacity-70">☁️</div>
+            <div className="absolute right-[12%] top-[25%] text-xl opacity-60">☁️</div>
+          </>
+        )}
+        {score >= 130 && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[58%] opacity-40" style={{ backgroundImage: "radial-gradient(circle at 18% 22%,#fff 0 1px,transparent 2px),radial-gradient(circle at 72% 18%,#fff 0 1px,transparent 2px),radial-gradient(circle at 48% 36%,#fff 0 1px,transparent 2px)" }} />
+        )}
+        <div className="absolute left-[7%] z-10 flex h-[64px] w-[72px] items-end justify-center overflow-visible transition-transform" style={{ bottom: `calc(15% + ${jumpHeight}% )` }}>
+          <span className="origin-bottom text-5xl drop-shadow-md" style={{ display: "block", transform: crouching ? "scaleX(-1) scaleY(.72) translateY(18%)" : "scaleX(-1) translateY(18%)" }}>🐎</span>
+        </div>
+        {obstacles.map(obstacle => (
+          obstacle.type === "crow" ? (
+            <div key={obstacle.id} className="absolute z-10 text-[38px] drop-shadow-lg" style={{ left: `${obstacle.x}%`, bottom: "43%", transform: "translateX(-50%)" }}>
+              <span style={{ display: "inline-block", transform: "scaleX(-1)" }}>🐦‍⬛</span>
+            </div>
+          ) : (
+            <div key={obstacle.id} className="absolute bottom-[13%] z-10 flex h-11 w-8 items-end justify-center text-4xl" style={{ left: `${obstacle.x}%`, transform: "translateX(-50%)" }}>
+              <span className="mb-[-2px] block h-8 w-7 rounded-t-md border-x-2 border-t-2 border-amber-950/70 bg-[repeating-linear-gradient(90deg,#b45309_0,#b45309_5px,#f59e0b_5px,#f59e0b_10px)] shadow-md" />
+            </div>
+          )
+        ))}
+        <div className="absolute inset-x-0 bottom-0 h-[14%] border-t-2 border-amber-900/30 bg-[linear-gradient(90deg,rgba(120,53,15,.12)_1px,transparent_1px)] bg-[length:22px_100%] bg-amber-300/90" />
+        <button
+          type="button"
+          aria-label="Atı eğ"
+          className="absolute bottom-3 right-3 z-30 rounded-full border border-sky-900/20 bg-white/90 px-3 py-2 text-xs font-black text-sky-950 shadow-lg active:scale-95"
+          onPointerDown={event => {
+            event.stopPropagation();
+            crouchingRef.current = true;
+            setCrouching(true);
+          }}
+          onPointerUp={event => {
+            event.stopPropagation();
+            crouchingRef.current = false;
+            setCrouching(false);
+          }}
+          onPointerLeave={() => {
+            crouchingRef.current = false;
+            setCrouching(false);
+          }}
+        >
+          Eğ / Kaç
+        </button>
+        {finished && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950/60 text-center">
+            <p className="text-2xl font-black">Oyun bitti</p>
+            <p className="mt-1 text-sm text-emerald-100">Skor: {score}</p>
+            <button type="button" onPointerDown={event => { event.stopPropagation(); resetGame(); }} className="mt-3 rounded-full bg-emerald-500 px-4 py-2 text-sm font-black">Tekrar oyna</button>
+          </div>
+        )}
+        {!finished && !started && (
+          <p className="absolute bottom-3 left-3 right-24 text-center text-xs font-bold text-sky-950/70">Zıpla: boşluk / yukarı · Eğil: aşağı</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function FlappyBirdGame() {
   const [birdY, setBirdY] = useState(45);
   const [pipes, setPipes] = useState([{ x: 100, gap: 34 + Math.random() * 32 }]);
   const [score, setScore] = useState(0);
   const [started, setStarted] = useState(false);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("flappy", score, finished);
   const velocityRef = useRef(0);
   const birdYRef = useRef(45);
 
@@ -1854,6 +2758,7 @@ function SnakeGame() {
   const [score, setScore] = useState(0);
   const [started, setStarted] = useState(false);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("snake", score, finished);
   const directionRef = useRef<Direction>("right");
   const queuedDirectionRef = useRef<Direction>("right");
 
@@ -1933,6 +2838,7 @@ function ColorMemoryGame() {
   const [userIndex, setUserIndex] = useState(0);
   const [showing, setShowing] = useState(true);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("colors", Math.max(0, sequence.length - 1), finished);
 
   useEffect(() => {
     let cancelled = false;
@@ -1983,6 +2889,7 @@ function Game2048() {
   const [tiles, setTiles] = useState<number[]>(() => addTile(addTile(Array(16).fill(0))));
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  useGameHighScore("2048", score, finished);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
   function addTile(board: number[]) {
@@ -2059,6 +2966,7 @@ function MinesweeperGame() {
   const [finished, setFinished] = useState(false);
   const [won, setWon] = useState(false);
   const [flags, setFlags] = useState(0);
+  useGameHighScore("mines", board.filter(cell => cell.open && !cell.mine).length, finished);
 
   const neighbors = (index: number) => {
     const x = index % SIZE; const y = Math.floor(index / SIZE); const cells: number[] = [];
@@ -2243,6 +3151,7 @@ function MazeGame() {
   const [finished, setFinished] = useState(false);
   const [gameOver, setGameOver] = useState(false);
   const [time, setTime] = useState(0);
+  useGameHighScore("maze", finished ? level : Math.max(0, level - 1), finished || gameOver);
 
   const loadLevel = useCallback((nextLevel: number) => {
     const nextMap = generateMaze(nextLevel);
@@ -2468,6 +3377,7 @@ function RockPaperScissorsGame() {
   const [computerScore, setComputerScore] = useState(0);
   const [roundCount, setRoundCount] = useState(0);
   const [gameFinished, setGameFinished] = useState(false);
+  useGameHighScore("rps", playerScore, gameFinished);
 
   const determineWinner = (player: Choice, computer: Choice): "win" | "lose" | "draw" => {
     if (player === computer) return "draw";
@@ -2584,13 +3494,26 @@ function RockPaperScissorsGame() {
   );
 }
 
-export default function GamePanel({ isOpen, onClose, me, other, initialGameId = null }: Props) {
-  const [view,       setView]       = useState<"select" | "wordle" | "xox" | "target" | "puzzle" | "memory" | "emoji" | "math" | "tap" | "catch" | "blitz" | "letter" | "flappy" | "snake" | "colors" | "2048" | "mines" | "rps" | "maze" | "space" | "neon" | "nova">(initialGameId ? "xox" : "select");
+function GamePanel({
+  isOpen,
+  onClose,
+  onHighScoreSaved,
+  scoreScope = "global",
+  me,
+  other,
+  initialGameId = null,
+}: Props) {
+  const [view,       setView]       = useState<"select" | "wordle" | "xox" | "target" | "puzzle" | "memory" | "emoji" | "math" | "tap" | "catch" | "blitz" | "letter" | "dino" | "tunnel" | "rhythm" | "street" | "flappy" | "snake" | "colors" | "2048" | "mines" | "rps" | "maze" | "space" | "neon" | "nova">(initialGameId ? "xox" : "select");
   const [myScore,    setMyScore]    = useState<ScoreRow>(EMPTY_SCORE);
   const [otherScore, setOtherScore] = useState<ScoreRow>(EMPTY_SCORE);
   const [loading,    setLoading]    = useState(false);
+  const [scoreError, setScoreError] = useState("");
   const [wordList,   setWordList]   = useState<string[] | null>(null);
   const [xoxStatus,  setXoxStatus]  = useState("published");
+  const [dmGameRecord, setDmGameRecord] = useState<{ gameSlug: string; my: DmGameRecord; other: DmGameRecord } | null>(null);
+  const [dmRecordError, setDmRecordError] = useState("");
+  const [dmRecordVersion, setDmRecordVersion] = useState(0);
+  const otherUserId = other?.id ?? null;
 
   /* Panel kapanınca seçici'ye dön */
   useEffect(() => { if (!isOpen) setView("select"); }, [isOpen]);
@@ -2606,21 +3529,64 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
 
   /* Skorları çek */
   const fetchScores = useCallback(async () => {
-    if (!isOpen) return;
+    if (!isOpen || scoreScope !== "global" || view !== "wordle") return;
     setLoading(true);
+    setScoreError("");
     try {
-      const qs  = other ? `?gameSlug=wordle&otherUserId=${other.id}` : "?gameSlug=wordle";
-      const res = await fetch(`/api/games/records${qs}`);
-      if (!res.ok) return;
-      const { my, other: otherR } = await res.json();
-      if (my)     setMyScore(my);
-      if (otherR) setOtherScore(otherR);
+      const qs  = otherUserId !== null ? `?gameSlug=wordle&otherUserId=${otherUserId}` : "?gameSlug=wordle";
+      const res = await fetch(`/api/games/records${qs}`, { credentials: "include", cache: "no-store" });
+      if (!res.ok) throw new Error("Skorlar alınamadı. Lütfen yeniden deneyin.");
+      const result = await res.json() as { my?: ScoreRow | null; other?: ScoreRow | null };
+      setMyScore(result.my ?? EMPTY_SCORE);
+      setOtherScore(result.other ?? EMPTY_SCORE);
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Skorlar alınamadı.");
     } finally {
       setLoading(false);
     }
-  }, [isOpen, other]);
+  }, [isOpen, otherUserId, scoreScope, view]);
 
   useEffect(() => { fetchScores(); }, [fetchScores]);
+
+  useEffect(() => {
+    if (!isOpen || scoreScope !== "dm" || view === "select") {
+      setDmGameRecord(null);
+      setDmRecordError("");
+      return;
+    }
+    if (otherUserId === null) {
+      setDmGameRecord(null);
+      setDmRecordError("Rekor karşılaştırması için birebir sohbet gerekli.");
+      return;
+    }
+
+    const controller = new AbortController();
+    setDmGameRecord(null);
+    setDmRecordError("");
+    fetch(`/api/games/dm-records?gameSlug=${encodeURIComponent(view)}&otherUserId=${otherUserId}`, {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async response => {
+        if (!response.ok) throw new Error("Rakip rekorları alınamadı.");
+        return await response.json() as { my?: Partial<DmGameRecord> | null; other?: Partial<DmGameRecord> | null };
+      })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setDmGameRecord({
+          gameSlug: view,
+          my: { ...EMPTY_DM_RECORD, ...result.my },
+          other: { ...EMPTY_DM_RECORD, ...result.other },
+        });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setDmRecordError(error instanceof Error ? error.message : "Rakip rekorları alınamadı.");
+        }
+      });
+    return () => controller.abort();
+  }, [isOpen, otherUserId, scoreScope, view, dmRecordVersion]);
 
   /* Kelime listesini çek */
   useEffect(() => {
@@ -2633,20 +3599,69 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
 
   /* Oyun bitti */
   const handleGameEnd = async (won: boolean, attempts: number) => {
-    await fetch("/api/games/records", {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify({ gameSlug: "wordle", won, attempts }),
-    });
-    fetchScores();
+    try {
+      if (scoreScope === "dm") {
+        if (otherUserId === null) throw new Error("Rekor kaydı için birebir sohbet gerekli.");
+        const response = await fetch("/api/games/dm-wordle-records", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ otherUserId, won, attempts }),
+        });
+        if (!response.ok) throw new Error("DM Wordle rekoru kaydedilemedi.");
+        setDmRecordVersion(version => version + 1);
+        return;
+      }
+
+      const response = await fetch("/api/games/records", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameSlug: "wordle", won, attempts }),
+      });
+      if (!response.ok) throw new Error("Skor kaydedilemedi. Lütfen yeniden deneyin.");
+      await fetchScores();
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Skor kaydedilemedi.");
+    }
   };
+
+  const saveGameHighScore = useCallback(async (gameSlug: string, score: number) => {
+    try {
+      if (scoreScope === "dm" && otherUserId === null) {
+        throw new Error("Rekor kaydı için birebir sohbet gerekli.");
+      }
+      const response = await fetch(scoreScope === "dm" ? "/api/games/dm-records" : "/api/games/high-scores", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(scoreScope === "dm" ? { gameSlug, score, otherUserId } : { gameSlug, score }),
+      });
+      if (!response.ok) throw new Error("Oyun rekoru kaydedilemedi.");
+      if (scoreScope === "dm") setDmRecordVersion(version => version + 1);
+      else onHighScoreSaved?.();
+    } catch (error) {
+      setScoreError(error instanceof Error ? error.message : "Oyun rekoru kaydedilemedi.");
+    }
+  }, [onHighScoreSaved, otherUserId, scoreScope]);
 
   const iLead    = myScore.wins > otherScore.wins;
   const theyLead = otherScore.wins > myScore.wins && !!other;
   const tied     = myScore.wins === otherScore.wins && myScore.wins > 0;
+  const activeDmRecord = dmGameRecord?.gameSlug === view ? dmGameRecord : null;
+  const dmUsesWins = view === "wordle" || view === "xox";
+  const dmMyValue = activeDmRecord ? (dmUsesWins ? activeDmRecord.my.wins : activeDmRecord.my.highScore) : null;
+  const dmOtherValue = activeDmRecord ? (dmUsesWins ? activeDmRecord.other.wins : activeDmRecord.other.highScore) : null;
+  const dmMyMetric = view === "wordle"
+    ? `galibiyet · seri ${activeDmRecord?.my.bestStreak ?? 0}`
+    : view === "xox" ? "galibiyet" : "en iyi puan";
+  const dmOtherMetric = view === "wordle"
+    ? `galibiyet · seri ${activeDmRecord?.other.bestStreak ?? 0}`
+    : view === "xox" ? "galibiyet" : "en iyi puan";
 
-  const alreadyPlayed = myScore.lastPlayedDate === todayStr()
-    ? { result: myScore.lastResult as "won" | "lost", attempts: myScore.lastAttempts ?? 6 }
+  const wordleScore = scoreScope === "dm" && dmGameRecord?.gameSlug === "wordle" ? dmGameRecord.my : myScore;
+  const alreadyPlayed = wordleScore.lastPlayedDate === todayStr()
+    ? { result: wordleScore.lastResult as "won" | "lost", attempts: wordleScore.lastAttempts ?? 6 }
     : null;
 
   /* Günlük kelimeyi tam listeden hesapla */
@@ -2662,7 +3677,8 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
   if (!isOpen) return null;
 
   return (
-    /* Tam ekran kaplama — hiç boyut değişmez */
+    <GameHighScoreContext.Provider value={saveGameHighScore}>
+    {/* Tam ekran kaplama — hiç boyut değişmez */}
     <div
       className="fixed inset-0 z-[90] flex h-[100dvh] max-h-[100dvh] min-h-0 flex-col"
       style={{
@@ -2708,34 +3724,72 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
           className="rounded-2xl px-4 py-2.5 flex items-center"
           style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)" }}
         >
-          <PlayerCard
-            player={me}
-            score={myScore}
-            hasCrown={iLead || tied}
-            label="Sen"
-          />
-          <div className="flex flex-col items-center gap-0.5 px-4">
-            <span className="text-xl font-black text-white/25">vs</span>
-            {myScore.gamesPlayed > 0 && (
-              <span className="text-[10px] text-white/25 font-bold">
-                {myScore.wins}–{otherScore.wins}
-              </span>
-            )}
-          </div>
-          {other ? (
+          {scoreScope === "dm" ? (
+            other ? (
+              <>
+                <DmRecordCard
+                  player={me}
+                  label="Sen"
+                  value={dmMyValue}
+                  metric={dmMyMetric}
+                  hasCrown={dmMyValue !== null && dmOtherValue !== null && dmMyValue > dmOtherValue}
+                />
+                <div className="px-3 text-xl font-black text-white/25">vs</div>
+                <DmRecordCard
+                  player={other}
+                  label={other.displayName.split(" ")[0]}
+                  value={dmOtherValue}
+                  metric={dmOtherMetric}
+                  hasCrown={dmMyValue !== null && dmOtherValue !== null && dmOtherValue > dmMyValue}
+                />
+              </>
+            ) : (
+              <p className="w-full py-3 text-center text-xs font-semibold text-white/45">
+                Rekor karşılaştırması için birebir sohbet gerekli.
+              </p>
+            )
+          ) : (
+            <>
+              <PlayerCard
+                player={me}
+                score={myScore}
+                hasCrown={iLead || tied}
+                label="Sen"
+              />
+              <div className="flex flex-col items-center gap-0.5 px-4">
+                <span className="text-xl font-black text-white/25">vs</span>
+                {myScore.gamesPlayed > 0 && (
+                  <span className="text-[10px] text-white/25 font-bold">
+                    {myScore.wins}–{otherScore.wins}
+                  </span>
+                )}
+              </div>
+              {other ? (
             <PlayerCard
               player={other}
               score={otherScore}
               hasCrown={theyLead}
               label={other.displayName.split(" ")[0]}
             />
-          ) : (
-            <div className="flex-1 flex flex-col items-center gap-1 pt-5 opacity-30">
-              <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-sm">?</div>
-              <span className="text-[10px] text-white/40">Grup</span>
-            </div>
+              ) : (
+                <div className="flex-1 flex flex-col items-center gap-1 pt-5 opacity-30">
+                  <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-sm">?</div>
+                  <span className="text-[10px] text-white/40">Grup</span>
+                </div>
+              )}
+            </>
           )}
         </div>
+        {scoreScope === "global" && (loading || scoreError) && (
+          <p className={`mt-2 text-center text-[11px] ${scoreError ? "text-rose-300" : "text-white/45"}`} role={scoreError ? "alert" : "status"}>
+            {scoreError || "Skorlar yükleniyor…"}
+          </p>
+        )}
+        {scoreScope === "dm" && (scoreError || dmRecordError) && (
+          <p className="mt-2 text-center text-[11px] text-rose-300" role="alert">
+            {scoreError || dmRecordError}
+          </p>
+        )}
       </div>
 
       {/* ── İÇERİK (kalan alan, kaydırılabilir) ────────────────────────────────── */}
@@ -2764,6 +3818,10 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
                     else if (card.id === "catch") setView("catch");
                     else if (card.id === "blitz") setView("blitz");
                     else if (card.id === "letter") setView("letter");
+                    else if (card.id === "dino") setView("dino");
+                    else if (card.id === "tunnel") setView("tunnel");
+                    else if (card.id === "rhythm") setView("rhythm");
+                    else if (card.id === "street") setView("street");
                     else if (card.id === "flappy") setView("flappy");
                     else if (card.id === "snake") setView("snake");
                     else if (card.id === "colors") setView("colors");
@@ -2883,6 +3941,30 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
           </div>
         )}
 
+        {view === "tunnel" && (
+          <div className="flex h-full min-h-[420px] flex-col px-4 pb-24 pt-1">
+            <TunnelEscapeGame />
+          </div>
+        )}
+
+        {view === "rhythm" && (
+          <div className="flex h-full min-h-[420px] flex-col px-4 pb-24 pt-1">
+            <MusicRhythmGame />
+          </div>
+        )}
+
+        {view === "street" && (
+          <div className="flex h-full min-h-[420px] flex-col px-4 pb-24 pt-1">
+            <LoopStreetRaceGame />
+          </div>
+        )}
+
+        {view === "dino" && (
+          <div className="flex h-full min-h-[420px] flex-col px-4 pb-24 pt-1">
+            <DinoRunGame />
+          </div>
+        )}
+
         {view === "flappy" && (
           <div className="flex h-full min-h-[420px] flex-col px-4 pb-24 pt-1">
             <FlappyBirdGame />
@@ -2944,8 +4026,45 @@ export default function GamePanel({ isOpen, onClose, me, other, initialGameId = 
         )}
       </div>
     </div>
+    </GameHighScoreContext.Provider>
   );
 }
+
+function DmRecordCard({
+  player,
+  label,
+  value,
+  metric,
+  hasCrown,
+}: {
+  player: Player;
+  label: string;
+  value: number | null;
+  metric: string;
+  hasCrown: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-center gap-1">
+      <div
+        className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full text-base font-black"
+        style={{
+          background: "linear-gradient(135deg,#7c3aed,#4f46e5)",
+          border: `2px solid ${hasCrown ? "#fbbf24" : "rgba(139,92,246,0.4)"}`,
+          boxShadow: hasCrown ? "0 0 10px rgba(251,191,36,0.45)" : "none",
+        }}
+      >
+        {player.avatarUrl
+          ? <img src={player.avatarUrl} alt={player.displayName} className="h-full w-full object-cover" />
+          : player.displayName.charAt(0).toUpperCase()}
+      </div>
+      <span className="max-w-[96px] truncate text-[10px] font-bold text-white/70">{label}</span>
+      <strong className="text-lg font-black text-white">{value === null ? "—" : value}</strong>
+      <span className="text-[9px] font-bold text-white/40">{metric}</span>
+    </div>
+  );
+}
+
+export default memo(GamePanel);
 
 function Cloud() {
   return (
@@ -3013,6 +4132,7 @@ function NovaRushGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(20);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("nova", score, gameOver);
   const [level, setLevel] = useState(1);
 
   const randomCell = useCallback(() => ({
@@ -3143,6 +4263,7 @@ function NeonTapGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(20);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("neon", score, gameOver);
   const [streak, setStreak] = useState(0);
 
   const optionCount = Math.min(5 + round - 1, baseColors.length);
@@ -3278,6 +4399,7 @@ function SpaceEscapeGame() {
   const [score, setScore] = useState(0);
   const [timeLeft, setTimeLeft] = useState(totalTime);
   const [gameOver, setGameOver] = useState(false);
+  useGameHighScore("space", score, gameOver);
   const [active, setActive] = useState(true);
 
   const startNewGame = useCallback(() => {

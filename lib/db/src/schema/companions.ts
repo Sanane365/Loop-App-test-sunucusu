@@ -6,6 +6,7 @@ export const companionsTable = pgTable("companions", {
   name:        text("name").notNull(),
   description: text("description"),
   imageUrl:    text("image_url").notNull(),
+  holdSceneUrl: text("hold_scene_url"),
   published:   boolean("published").notNull().default(false),
   createdAt:   timestamp("created_at").defaultNow().notNull(),
 });

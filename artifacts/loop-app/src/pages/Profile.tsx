@@ -812,16 +812,27 @@ export default function Profile() {
   const handleSaveThought = async () => {
     setThoughtSaving(true);
     try {
-      await fetch("/api/users/me", {
+      const response = await fetch("/api/users/me/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ thought: thoughtText }),
       });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(result?.error || "Pano mesajı kaydedilemedi.");
+      }
       queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
       setThoughtOpen(false);
       toast({ title: "Pano mesajı güncellendi" });
-    } catch { toast({ title: "Hata", variant: "destructive" }); }
-    setThoughtSaving(false);
+    } catch (error) {
+      toast({
+        title: "Hata",
+        description: error instanceof Error ? error.message : "Pano mesajı kaydedilemedi.",
+        variant: "destructive",
+      });
+    } finally {
+      setThoughtSaving(false);
+    }
   };
 
   // Profil fotoğrafı önizleme (uzun basış)
@@ -862,7 +873,7 @@ export default function Profile() {
   const highlightStartedAtRef = useRef(0);
   const highlightPausedProgressRef = useRef(0);
   const highlightVideoRef = useRef<HTMLVideoElement | null>(null);
-  const [customHighlights, setCustomHighlights] = useState<Array<{ id?: number; label: string; imageUrl?: string; mediaType?: string; caption?: string; mediaItems?: Array<{ mediaUrl: string; mediaType?: string }>; likes: number; likedByMe: boolean }>>(() => {
+  const [customHighlights, setCustomHighlights] = useState<Array<{ id?: number; label: string; imageUrl?: string; mediaType?: string; caption?: string; mediaItems?: Array<{ mediaUrl: string; mediaType?: string }>; likes: number; likedByMe: boolean; hasUnviewed?: boolean }>>(() => {
     try { return JSON.parse(localStorage.getItem("loop_highlights") || "[]"); } catch { return []; }
   });
 
@@ -870,7 +881,7 @@ export default function Profile() {
     if (!targetUserId) return;
     fetch(`/api/users/${targetUserId}/highlights`, { credentials: "include", cache: "no-store" })
       .then(response => response.ok ? response.json() : [])
-      .then(data => { if (Array.isArray(data) && data.length > 0) setCustomHighlights(data.map((item: any) => ({ id: item.id, label: item.label, imageUrl: item.mediaUrl, mediaType: item.mediaType, caption: item.caption, mediaItems: item.mediaItems, likes: 0, likedByMe: false }))); })
+      .then(data => { if (Array.isArray(data) && data.length > 0) setCustomHighlights(data.map((item: any) => ({ id: item.id, label: item.label, imageUrl: item.mediaUrl, mediaType: item.mediaType, caption: item.caption, mediaItems: item.mediaItems, likes: 0, likedByMe: false, hasUnviewed: Boolean(item.hasUnviewed) }))); })
       .catch(() => {});
   }, [targetUserId]);
 
@@ -945,7 +956,27 @@ export default function Profile() {
   useEffect(() => {
     const current = allHighlights[highlightStoryIdx] as any;
     if (!highlightViewOpen || !current?.id) return;
-    void fetch(`/api/highlights/${current.id}/view`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaItemIndex: highlightItemIdx }) });
+    void fetch(`/api/highlights/${current.id}/view`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaItemIndex: highlightItemIdx }) })
+      .then(async response => {
+        if (!response.ok) throw new Error("Öne çıkan izlenme durumu kaydedilemedi");
+        const data: unknown = await response.json();
+        if (!data || typeof data !== "object" || !("hasUnviewed" in data) || typeof data.hasUnviewed !== "boolean") {
+          throw new Error("Sunucudan geçersiz izlenme bilgisi geldi");
+        }
+        const hasUnviewed = data.hasUnviewed;
+        setCustomHighlights(currentHighlights => {
+          const item = currentHighlights.find(highlight => highlight.id === current.id);
+          if (!item || item.hasUnviewed === hasUnviewed) return currentHighlights;
+          return currentHighlights.map(highlight =>
+            highlight.id === current.id ? { ...highlight, hasUnviewed } : highlight,
+          );
+        });
+      })
+      .catch((error: unknown) => toast({
+        title: "İzlenme durumu kaydedilemedi",
+        description: error instanceof Error ? error.message : "Lütfen tekrar dene.",
+        variant: "destructive",
+      }));
     void fetch(`/api/highlights/${current.id}/stats?mediaItemIndex=${highlightItemIdx}`, { credentials: "include", cache: "no-store" })
       .then(response => response.ok ? response.json() : null)
       .then(data => {
@@ -1090,9 +1121,9 @@ export default function Profile() {
     }
     const saved = await response.json();
     if (highlightAppendToId) {
-      setCustomHighlights(current => current.map(item => item.id === highlightAppendToId ? { ...item, mediaItems: saved.mediaItems } : item));
+      setCustomHighlights(current => current.map(item => item.id === highlightAppendToId ? { ...item, mediaItems: saved.mediaItems, hasUnviewed: true } : item));
     } else {
-      setCustomHighlights(current => [{ id: saved.id, label: saved.label, imageUrl: saved.mediaUrl, mediaType: saved.mediaType, caption: saved.caption, mediaItems: saved.mediaItems, likes: 0, likedByMe: false }, ...current]);
+      setCustomHighlights(current => [{ id: saved.id, label: saved.label, imageUrl: saved.mediaUrl, mediaType: saved.mediaType, caption: saved.caption, mediaItems: saved.mediaItems, likes: 0, likedByMe: false, hasUnviewed: true }, ...current]);
     }
     setHighlightLabel("");
     setHighlightCaption("");
@@ -2093,27 +2124,30 @@ export default function Profile() {
             {customHighlights.map((h, i) => (
               <div key={`custom-${i}`} className="group flex-shrink-0 cursor-pointer transition-transform hover:-translate-y-1"
                 onClick={() => { setHighlightStoryIdx(i); setHighlightItemIdx(0); setHighlightPaused(false); setHighlightViewOpen(true); }}>
-                <div className="relative h-[148px] w-[108px] overflow-hidden rounded-xl border border-white/15 bg-slate-950 shadow-[0_10px_26px_rgba(15,23,42,0.2)] ring-1 ring-primary/20 transition-all group-hover:ring-primary/60">
-                  <div className="absolute inset-0 bg-gradient-to-br from-primary/25 via-transparent to-fuchsia-500/20 opacity-70" />
-                  <div className="absolute inset-[3px] overflow-hidden rounded-[0.75rem]">
-                    {h.imageUrl
-                      ? h.mediaType === "video"
-                        ? <video src={h.imageUrl} muted loop playsInline className="h-full w-full object-cover" />
-                        : <img src={h.imageUrl} alt={h.label} className="h-full w-full object-cover" />
-                      : <div className="flex h-full w-full items-center justify-center bg-muted"><Star className="h-6 w-6 text-muted-foreground/40" /></div>
-                    }
-                  </div>
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pb-2 pt-9">
-                    <p className="truncate text-[11px] font-bold tracking-tight text-white">{h.label}</p>
-                    {h.caption && <p className="mt-0.5 truncate text-[8px] font-normal leading-none text-white/60" title={h.caption}>{h.caption}</p>}
-                  </div>
-                  {isMe && (
-                    <div className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
-                      <button type="button" aria-label={`${h.label} kapağını değiştir`} onClick={(event) => { event.stopPropagation(); setHighlightImageUrl(null); setHighlightMediaType("image"); setHighlightCoverEditId(h.id ?? null); setHighlightAppendToId(null); setHighlightAddOpen(true); }} className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/45 text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-primary"><Pencil className="h-3.5 w-3.5" /></button>
-                      <button type="button" aria-label={`${h.label} içine ekle`} onClick={(event) => { event.stopPropagation(); setHighlightImageUrl(null); setHighlightMediaType("image"); setHighlightLabel(h.label); setHighlightCaption(""); setHighlightAppendToId(h.id ?? null); setHighlightCoverEditId(null); setHighlightAddOpen(true); }} className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/45 text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-primary"><Plus className="h-4 w-4" /></button>
+                <div className={`relative h-[148px] w-[108px] overflow-hidden rounded-xl p-[2px] shadow-[0_10px_26px_rgba(15,23,42,0.2)] transition-all ${h.hasUnviewed ? "story-card-premium-ring story-midnight-orbit" : "story-viewed-card"}`}>
+                  <div className="story-card-premium-content relative h-full w-full overflow-hidden rounded-[0.7rem] bg-slate-950">
+                    <div className="absolute inset-0 bg-gradient-to-br from-primary/25 via-transparent to-fuchsia-500/20 opacity-70" />
+                    <div className="absolute inset-[3px] overflow-hidden rounded-[0.55rem]">
+                      {h.imageUrl
+                        ? h.mediaType === "video"
+                          ? <video src={h.imageUrl} muted loop playsInline className="h-full w-full object-cover" />
+                          : <img src={h.imageUrl} alt={h.label} className="h-full w-full object-cover" />
+                        : <div className="flex h-full w-full items-center justify-center bg-muted"><Star className="h-6 w-6 text-muted-foreground/40" /></div>
+                      }
                     </div>
-                  )}
-                  {h.mediaType === "video" && <span className="absolute right-2 top-2 rounded-full border border-white/20 bg-black/35 px-1.5 py-1 text-[8px] font-bold uppercase tracking-[0.12em] text-white backdrop-blur-sm">Video</span>}
+                    {h.hasUnviewed && <div className="story-card-sheen pointer-events-none absolute inset-0 z-[5]" />}
+                    <div className="absolute inset-x-0 bottom-0 z-[6] bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pb-2 pt-9">
+                      <p className="truncate text-[11px] font-bold tracking-tight text-white">{h.label}</p>
+                      {h.caption && <p className="mt-0.5 truncate text-[8px] font-normal leading-none text-white/60" title={h.caption}>{h.caption}</p>}
+                    </div>
+                    {isMe && (
+                      <div className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
+                        <button type="button" aria-label={`${h.label} kapağını değiştir`} onClick={(event) => { event.stopPropagation(); setHighlightImageUrl(null); setHighlightMediaType("image"); setHighlightCoverEditId(h.id ?? null); setHighlightAppendToId(null); setHighlightAddOpen(true); }} className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/45 text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-primary"><Pencil className="h-3.5 w-3.5" /></button>
+                        <button type="button" aria-label={`${h.label} içine ekle`} onClick={(event) => { event.stopPropagation(); setHighlightImageUrl(null); setHighlightMediaType("image"); setHighlightLabel(h.label); setHighlightCaption(""); setHighlightAppendToId(h.id ?? null); setHighlightCoverEditId(null); setHighlightAddOpen(true); }} className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/45 text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-primary"><Plus className="h-4 w-4" /></button>
+                      </div>
+                    )}
+                    {h.mediaType === "video" && <span className="absolute right-2 top-2 z-[7] rounded-full border border-white/20 bg-black/35 px-1.5 py-1 text-[8px] font-bold uppercase tracking-[0.12em] text-white backdrop-blur-sm">Video</span>}
+                  </div>
                 </div>
               </div>
             ))}
@@ -2864,62 +2898,178 @@ export default function Profile() {
       <input ref={highlightImageRef} type="file" accept="image/*,video/mp4,video/webm,video/quicktime" className="hidden"
         onChange={e => { const f = e.target.files?.[0]; if (f) handleHighlightImageSelect(f); e.target.value = ""; }} />
       <Dialog open={highlightAddOpen} onOpenChange={o => { setHighlightAddOpen(o); if (!o) { setHighlightImageUrl(null); setHighlightMediaType("image"); setHighlightLabel(""); setHighlightCaption(""); setHighlightAppendToId(null); setHighlightCoverEditId(null); } }}>
-        <DialogContent className="rounded-3xl w-[90vw] max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Star className="w-5 h-5 text-primary" />
-              {highlightCoverEditId ? "Kapak Fotoğrafını Değiştir" : highlightAppendToId ? "Öne Çıkanı Güncelle" : "Öne Çıkan Ekle"}
-            </DialogTitle>
-            <DialogDescription>{highlightCoverEditId ? "Galeriden veya bu öne çıkan içindeki gönderilerden bir kapak seç" : highlightAppendToId ? "Bu karta yeni bir gönderi ekle" : "Profilinde polaroid kartı olarak gösterilecek"}</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            {/* Image upload */}
-            <button
-              onClick={() => highlightImageRef.current?.click()}
-              disabled={highlightImageUploading}
-              className="w-full h-36 rounded-2xl border-2 border-dashed border-border overflow-hidden flex items-center justify-center relative hover:border-primary transition-colors"
-            >
-              {highlightImageUrl
-                ? highlightMediaType === "video"
-                  ? <video src={highlightImageUrl} muted playsInline controls className="w-full h-full object-cover" />
-                  : <img src={highlightImageUrl} alt="" className="w-full h-full object-cover" />
-                : highlightImageUploading
-                  ? <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                  : <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                      <ImagePlus className="w-8 h-8" />
-                      <span className="text-sm font-medium">Galeriden fotoğraf veya video seç</span>
-                    </div>
-              }
-              {highlightImageUrl && (
-                <div className="absolute inset-0 bg-black/20 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity">
-                  <span className="text-white text-sm font-semibold bg-black/60 px-3 py-1 rounded-full">Değiştir</span>
-                </div>
-              )}
-            </button>
-            {highlightCoverEditId && (() => {
-              const selectedHighlight = customHighlights.find(item => item.id === highlightCoverEditId);
-              const coverChoices = selectedHighlight?.mediaItems?.length ? selectedHighlight.mediaItems : selectedHighlight?.imageUrl ? [{ mediaUrl: selectedHighlight.imageUrl, mediaType: selectedHighlight.mediaType }] : [];
-              return coverChoices.length > 0 ? <div className="space-y-2"><div className="flex items-center justify-between"><p className="text-xs font-semibold">Bu öne çıkan içinden seç</p><span className="text-[10px] text-muted-foreground">{coverChoices.length} gönderi</span></div><div className="flex gap-2 overflow-x-auto pb-1 hide-scrollbar">{coverChoices.map((item, index) => <button key={`${item.mediaUrl}-${index}`} type="button" onClick={() => { setHighlightImageUrl(item.mediaUrl); setHighlightMediaType(item.mediaType === "video" ? "video" : "image"); }} className={`relative h-16 w-12 shrink-0 overflow-hidden rounded-lg border-2 ${highlightImageUrl === item.mediaUrl ? "border-primary ring-2 ring-primary/25" : "border-border"}`}>{item.mediaType === "video" ? <video src={item.mediaUrl} muted playsInline className="h-full w-full object-cover" /> : <img src={item.mediaUrl} alt={`Gönderi ${index + 1}`} className="h-full w-full object-cover" />}<span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[8px] text-white">{index + 1}</span></button>)}</div></div> : null;
-            })()}
-            {!highlightAppendToId && !highlightCoverEditId && <>
-              <Input value={highlightLabel} onChange={e => setHighlightLabel(e.target.value)} placeholder="Başlık (örn: Anılarım 🌙)" maxLength={30} className="rounded-xl" autoFocus onKeyDown={e => e.key === "Enter" && addHighlight()} />
-              <Textarea value={highlightCaption} onChange={e => setHighlightCaption(e.target.value)} placeholder="Açıklama ekle..." maxLength={500} rows={3} className="resize-none rounded-xl" />
-            </>}
-            <div className="flex gap-3">
-              <button
-                onClick={() => { setHighlightAddOpen(false); setHighlightImageUrl(null); setHighlightLabel(""); setHighlightCaption(""); setHighlightAppendToId(null); setHighlightCoverEditId(null); }}
-                className="flex-1 py-2.5 rounded-xl border border-border text-sm font-semibold hover:bg-muted transition-colors"
-              >
-                İptal
-              </button>
-              <button
-                onClick={addHighlight}
-                disabled={!highlightImageUrl || (!highlightAppendToId && !highlightCoverEditId && !highlightLabel.trim())}
-                className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50"
-              >
-                {highlightCoverEditId ? "Kapağı Kaydet" : highlightAppendToId ? "Gönderiyi Ekle" : "Ekle"}
-              </button>
+        <DialogContent className="fixed inset-0 left-0 top-0 z-[70] flex h-[100dvh] max-h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:rounded-none [&>button:last-child]:right-5 [&>button:last-child]:top-[max(1rem,env(safe-area-inset-top))] [&>button:last-child]:flex [&>button:last-child]:h-10 [&>button:last-child]:w-10 [&>button:last-child]:items-center [&>button:last-child]:justify-center [&>button:last-child]:rounded-full [&>button:last-child]:bg-muted/70 [&>button:last-child]:opacity-100">
+          <DialogHeader className="shrink-0 border-b border-border/70 px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] text-left">
+            <div className="flex items-center gap-3 pr-12">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary">
+                <Star className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <DialogTitle className="truncate text-base font-bold">
+                  {highlightCoverEditId ? "Kapak fotoğrafını değiştir" : highlightAppendToId ? "Öne çıkanı güncelle" : "Öne çıkan oluştur"}
+                </DialogTitle>
+                <DialogDescription className="mt-1 line-clamp-2 text-xs">
+                  {highlightCoverEditId
+                    ? "Galeriden veya bu öne çıkan içindeki gönderilerden bir kapak seç."
+                    : highlightAppendToId
+                      ? "Bu öne çıkana yeni bir fotoğraf veya video ekle."
+                      : "Profilinde kalıcı olarak görünecek bir hikâye seç."}
+                </DialogDescription>
+              </div>
             </div>
+          </DialogHeader>
+
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-7 md:px-10">
+            <div className="mx-auto grid w-full max-w-5xl gap-6 md:grid-cols-[minmax(0,1.05fr)_minmax(320px,0.95fr)] md:gap-10">
+              <section className="min-w-0 space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <p className="text-sm font-semibold">Kapak ve hikâye medyası</p>
+                  <span className="rounded-full bg-muted px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+                    {highlightMediaType === "video" ? "Video" : "Fotoğraf"}
+                  </span>
+                </div>
+                <div className="flex justify-center">
+                  <div className="group relative grid aspect-[9/16] w-full max-w-[360px] max-h-[52dvh] place-items-center overflow-hidden rounded-[28px] border border-border/80 bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.16),transparent_58%),linear-gradient(145deg,hsl(var(--muted)),hsl(var(--background)))] shadow-2xl md:max-h-[72dvh]">
+                    {highlightImageUrl && (
+                      highlightMediaType === "video"
+                        ? <video src={highlightImageUrl} muted playsInline controls className="absolute inset-0 h-full w-full bg-black object-contain" />
+                        : <img src={highlightImageUrl} alt="Öne çıkan medya önizlemesi" className="absolute inset-0 h-full w-full bg-black object-contain" />
+                    )}
+                    {!highlightImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => highlightImageRef.current?.click()}
+                        disabled={highlightImageUploading}
+                        className="absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 text-center transition-colors hover:bg-white/[0.03] disabled:cursor-wait"
+                      >
+                        {highlightImageUploading ? (
+                          <span className="h-10 w-10 animate-spin rounded-full border-2 border-primary border-t-transparent" role="status" aria-label="Medya yükleniyor" />
+                        ) : (
+                          <>
+                            <span className="flex h-16 w-16 items-center justify-center rounded-3xl border border-primary/20 bg-primary/10 text-primary shadow-lg">
+                              <ImagePlus className="h-7 w-7" />
+                            </span>
+                            <span>
+                              <span className="block text-sm font-semibold">Fotoğraf veya video seç</span>
+                              <span className="mt-1 block text-xs text-muted-foreground">Galerini açmak için dokun</span>
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {highlightImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => highlightImageRef.current?.click()}
+                        disabled={highlightImageUploading}
+                        className="absolute right-3 top-3 rounded-full border border-white/20 bg-black/60 px-3 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/80 disabled:opacity-60"
+                      >
+                        {highlightImageUploading ? "Yükleniyor…" : "Medyayı değiştir"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
+                  Fotoğrafın veya videon profilindeki öne çıkan hikâyenin kapağı olarak kullanılır.
+                </p>
+              </section>
+
+              <section className="min-w-0 space-y-5 md:pt-8">
+                {highlightCoverEditId && (() => {
+                  const selectedHighlight = customHighlights.find(item => item.id === highlightCoverEditId);
+                  const coverChoices = selectedHighlight?.mediaItems?.length ? selectedHighlight.mediaItems : selectedHighlight?.imageUrl ? [{ mediaUrl: selectedHighlight.imageUrl, mediaType: selectedHighlight.mediaType }] : [];
+                  return coverChoices.length > 0 ? (
+                    <div className="space-y-3 rounded-2xl border border-border/70 bg-muted/25 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold">Bu öne çıkan içinden seç</p>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">{coverChoices.length} gönderi</span>
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {coverChoices.map((item, index) => (
+                          <button
+                            key={`${item.mediaUrl}-${index}`}
+                            type="button"
+                            onClick={() => { setHighlightImageUrl(item.mediaUrl); setHighlightMediaType(item.mediaType === "video" ? "video" : "image"); }}
+                            aria-label={`${index + 1}. gönderiyi kapak seç`}
+                            aria-pressed={highlightImageUrl === item.mediaUrl}
+                            className={`relative h-20 w-14 shrink-0 overflow-hidden rounded-xl border-2 transition ${
+                              highlightImageUrl === item.mediaUrl ? "border-primary ring-2 ring-primary/25" : "border-border hover:border-primary/50"
+                            }`}
+                          >
+                            {item.mediaType === "video"
+                              ? <video src={item.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                              : <img src={item.mediaUrl} alt={`Gönderi ${index + 1}`} className="h-full w-full object-cover" />}
+                            <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-medium text-white">{index + 1}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null;
+                })()}
+
+                {!highlightAppendToId && !highlightCoverEditId && (
+                  <>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="highlight-title" className="text-sm font-semibold">Öne çıkan başlığı</label>
+                        <span className="text-[11px] text-muted-foreground">{highlightLabel.length}/30</span>
+                      </div>
+                      <Input
+                        id="highlight-title"
+                        value={highlightLabel}
+                        onChange={e => setHighlightLabel(e.target.value)}
+                        placeholder="Örn. Anılarım 🌙"
+                        maxLength={30}
+                        className="h-12 rounded-2xl bg-muted/30 px-4"
+                        onKeyDown={e => e.key === "Enter" && addHighlight()}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="highlight-caption" className="text-sm font-semibold">Açıklama</label>
+                        <span className="text-[11px] text-muted-foreground">{highlightCaption.length}/500</span>
+                      </div>
+                      <Textarea
+                        id="highlight-caption"
+                        value={highlightCaption}
+                        onChange={e => setHighlightCaption(e.target.value)}
+                        placeholder="Bu öne çıkan için kısa bir açıklama yaz…"
+                        maxLength={500}
+                        rows={5}
+                        className="resize-none rounded-2xl bg-muted/30 p-4"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {highlightAppendToId && (
+                  <div className="rounded-2xl border border-primary/15 bg-primary/[0.05] p-4">
+                    <p className="text-sm font-semibold">Öne çıkana yeni medya ekle</p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      Seçtiğin fotoğraf veya video bu öne çıkanın hikâyelerine eklenecek.
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-col-reverse gap-3 border-t border-border/70 bg-background/95 px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:flex-row sm:justify-end sm:px-7 md:px-10">
+            <button
+              type="button"
+              onClick={() => { setHighlightAddOpen(false); setHighlightImageUrl(null); setHighlightLabel(""); setHighlightCaption(""); setHighlightAppendToId(null); setHighlightCoverEditId(null); }}
+              className="min-h-11 rounded-2xl border border-border px-6 text-sm font-semibold transition-colors hover:bg-muted sm:min-w-32"
+            >
+              İptal
+            </button>
+            <button
+              type="button"
+              onClick={addHighlight}
+              disabled={highlightImageUploading || !highlightImageUrl || (!highlightAppendToId && !highlightCoverEditId && !highlightLabel.trim())}
+              className="min-h-11 rounded-2xl bg-primary px-7 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/20 transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 sm:min-w-40"
+            >
+              {highlightCoverEditId ? "Kapağı Kaydet" : highlightAppendToId ? "Gönderiyi Ekle" : "Öne Çıkanı Kaydet"}
+            </button>
           </div>
         </DialogContent>
       </Dialog>
@@ -2980,7 +3130,7 @@ export default function Profile() {
         return (
           <div className="fixed inset-0 z-[60] bg-black flex flex-col select-none">
             {/* Progress bars */}
-            <div className="flex gap-1 px-3 pt-10 pb-2 z-10">
+            <div className="flex gap-1 px-3 pb-2 z-10" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)" }}>
               {mediaItemsFor(cur).map((_: any, itemIndex: number) => {
                 const isBefore = itemIndex < highlightItemIdx;
                 const isCurrent = itemIndex === highlightItemIdx;

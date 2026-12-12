@@ -11,8 +11,8 @@
 
 import { Router } from "express";
 import { db }     from "@workspace/db";
-import { gameScoresTable, notificationsTable, directMessagesTable } from "@workspace/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { gameScoresTable, notificationsTable, directMessagesTable, usersTable } from "@workspace/db/schema";
+import { eq, and, sql, desc, gt, asc } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import fs   from "fs";
 import path from "path";
@@ -55,6 +55,60 @@ export async function ensureGameScoresTable(): Promise<void> {
   }
 }
 
+async function ensureGameHighScoresTable(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS game_high_scores (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        game_slug TEXT NOT NULL,
+        high_score INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, game_slug)
+      )
+    `);
+    console.log("[games] game_high_scores tablosu hazır.");
+  } catch (err) {
+    console.error("[games] Rekor tablosu oluşturma hatası:", err);
+  }
+}
+
+const gameHighScoresTableReady = ensureGameHighScoresTable();
+const highScoreGameSlugs = new Set([
+  "target", "puzzle", "memory", "emoji", "math", "tap", "catch", "blitz",
+  "letter", "flappy", "snake", "colors", "2048", "mines", "rps", "maze",
+  "space", "neon", "nova",
+]);
+
+async function ensureDmGameRecordsTable(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS dm_game_records (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        opponent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        game_slug TEXT NOT NULL,
+        high_score INTEGER NOT NULL DEFAULT 0,
+        wins INTEGER NOT NULL DEFAULT 0,
+        losses INTEGER NOT NULL DEFAULT 0,
+        games_played INTEGER NOT NULL DEFAULT 0,
+        current_streak INTEGER NOT NULL DEFAULT 0,
+        best_streak INTEGER NOT NULL DEFAULT 0,
+        last_played_date TEXT,
+        last_result TEXT,
+        last_attempts INTEGER,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, opponent_id, game_slug),
+        CHECK (user_id <> opponent_id)
+      )
+    `);
+    console.log("[games] dm_game_records tablosu hazır.");
+  } catch (err) {
+    console.error("[games] DM oyun rekorları tablosu oluşturma hatası:", err);
+  }
+}
+
+const dmGameRecordsTableReady = ensureDmGameRecordsTable();
+const dmRecordGameSlugs = new Set(["wordle", ...highScoreGameSlugs]);
+
 async function ensureXoxGamesTable(): Promise<void> {
   try {
     await db.execute(sql`
@@ -93,7 +147,7 @@ async function requireXoxEnabled(res: any): Promise<boolean> {
   return true;
 }
 
-ensureXoxGamesTable();
+const xoxGamesTableReady = ensureXoxGamesTable();
 
 type XoxGame = {
   id: number;
@@ -335,9 +389,324 @@ router.post("/games/xox/:gameId/move", requireAuth, async (req, res) => {
   res.json({ game: updated.rows[0] });
 });
 
+/* ── GET /api/games/leaderboard ─────────────────────────────────────── */
+router.get("/games/leaderboard", requireAuth, async (_req, res) => {
+  await gameHighScoresTableReady;
+  const scoreRows = await db
+    .select({
+      gameSlug: gameScoresTable.gameSlug,
+      userId: gameScoresTable.userId,
+      displayName: usersTable.displayName,
+      username: usersTable.username,
+      avatarUrl: usersTable.avatarUrl,
+      wins: gameScoresTable.wins,
+      bestStreak: gameScoresTable.bestStreak,
+    })
+    .from(gameScoresTable)
+    .innerJoin(usersTable, eq(usersTable.id, gameScoresTable.userId))
+    .where(gt(gameScoresTable.wins, 0))
+    .orderBy(desc(gameScoresTable.bestStreak), desc(gameScoresTable.wins), asc(gameScoresTable.userId))
+    .limit(100);
+
+  type LeaderboardRecord = {
+    userId: number;
+    displayName: string;
+    username: string;
+    avatarUrl: string | null;
+    wins: number;
+    bestStreak: number;
+    highScore?: number;
+  };
+  const rankingByGame = new Map<string, LeaderboardRecord[]>();
+  for (const row of scoreRows) {
+    if (row.gameSlug === "xox") continue;
+    const records = rankingByGame.get(row.gameSlug) ?? [];
+    if (records.length < 3) {
+      records.push({
+        userId: row.userId,
+        displayName: row.displayName,
+        username: row.username,
+        avatarUrl: row.avatarUrl,
+        wins: row.wins,
+        bestStreak: row.bestStreak,
+      });
+    }
+    rankingByGame.set(row.gameSlug, records);
+  }
+
+  const highScoreResult = await db.execute(sql`
+    SELECT
+      scores.game_slug AS "gameSlug",
+      scores.user_id AS "userId",
+      users.display_name AS "displayName",
+      users.username AS "username",
+      users.avatar_url AS "avatarUrl",
+      scores.high_score AS "highScore"
+    FROM game_high_scores scores
+    INNER JOIN users ON users.id = scores.user_id
+    WHERE scores.high_score > 0
+    ORDER BY scores.game_slug ASC, scores.high_score DESC, scores.user_id ASC
+  `);
+  const highScoresByGame = new Map<string, LeaderboardRecord[]>();
+  for (const row of highScoreResult.rows as Array<{
+    gameSlug: string;
+    userId: number;
+    displayName: string;
+    username: string;
+    avatarUrl: string | null;
+    highScore: number;
+  }>) {
+    const records = highScoresByGame.get(row.gameSlug) ?? [];
+    if (records.length < 3) {
+      records.push({
+        userId: Number(row.userId),
+        displayName: row.displayName,
+        username: row.username,
+        avatarUrl: row.avatarUrl,
+        wins: 0,
+        bestStreak: 0,
+        highScore: Number(row.highScore),
+      });
+    }
+    highScoresByGame.set(row.gameSlug, records);
+  }
+
+  const rankings: Array<{ gameSlug: string; records: LeaderboardRecord[] }> = [...rankingByGame.entries()].map(([gameSlug, records]) => ({
+    gameSlug,
+    records,
+  }));
+  for (const [gameSlug, records] of highScoresByGame) {
+    rankings.push({ gameSlug, records });
+  }
+
+  res.set("Cache-Control", "no-store");
+  res.json({ rankings });
+});
+
+router.post("/games/high-scores", requireAuth, async (req, res) => {
+  const gameSlug = typeof req.body?.gameSlug === "string" ? req.body.gameSlug : "";
+  const highScore = Number(req.body?.score);
+  if (!highScoreGameSlugs.has(gameSlug) || !Number.isSafeInteger(highScore) || highScore <= 0 || highScore > 1_000_000_000) {
+    res.status(400).json({ error: "Geçersiz oyun rekoru" });
+    return;
+  }
+
+  await gameHighScoresTableReady;
+  const result = await db.execute(sql`
+    INSERT INTO game_high_scores (user_id, game_slug, high_score)
+    VALUES (${req.user!.id}, ${gameSlug}, ${highScore})
+    ON CONFLICT (user_id, game_slug)
+    DO UPDATE SET
+      high_score = GREATEST(game_high_scores.high_score, EXCLUDED.high_score),
+      updated_at = NOW()
+    RETURNING high_score AS "highScore"
+  `);
+  res.set("Cache-Control", "no-store");
+  res.json({ gameSlug, highScore: Number(result.rows[0]?.highScore ?? highScore) });
+});
+
+router.get("/games/dm-records", requireAuth, async (req, res) => {
+  const userId = req.user!.id;
+  const opponentId = Number(req.query.otherUserId);
+  const gameSlug = typeof req.query.gameSlug === "string" ? req.query.gameSlug : "";
+  if ((!dmRecordGameSlugs.has(gameSlug) && gameSlug !== "xox") ||
+    !Number.isSafeInteger(opponentId) || opponentId <= 0 || opponentId === userId) {
+    res.status(400).json({ error: "Geçersiz DM oyun rekoru isteği" });
+    return;
+  }
+
+  if (gameSlug === "xox") {
+    await xoxGamesTableReady;
+    const result = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE winner_id = ${userId})::int AS "myWins",
+        COUNT(*) FILTER (WHERE winner_id = ${opponentId})::int AS "otherWins"
+      FROM xox_games
+      WHERE status = 'won'
+        AND (
+          (player_x_id = ${userId} AND player_o_id = ${opponentId})
+          OR (player_x_id = ${opponentId} AND player_o_id = ${userId})
+        )
+    `);
+    const row = result.rows[0] as { myWins: number; otherWins: number } | undefined;
+    const myWins = Number(row?.myWins ?? 0);
+    const otherWins = Number(row?.otherWins ?? 0);
+    res.set("Cache-Control", "no-store");
+    res.json({
+      my: { highScore: myWins, wins: myWins },
+      other: { highScore: otherWins, wins: otherWins },
+    });
+    return;
+  }
+
+  await dmGameRecordsTableReady;
+  const result = await db.execute(sql`
+    SELECT
+      user_id AS "userId",
+      high_score AS "highScore",
+      wins,
+      losses,
+      games_played AS "gamesPlayed",
+      current_streak AS "currentStreak",
+      best_streak AS "bestStreak",
+      last_played_date AS "lastPlayedDate",
+      last_result AS "lastResult",
+      last_attempts AS "lastAttempts"
+    FROM dm_game_records
+    WHERE game_slug = ${gameSlug}
+      AND (
+        (user_id = ${userId} AND opponent_id = ${opponentId})
+        OR (user_id = ${opponentId} AND opponent_id = ${userId})
+      )
+  `);
+  const rows = result.rows as Array<{
+    userId: number;
+    highScore: number;
+    wins: number;
+    losses: number;
+    gamesPlayed: number;
+    currentStreak: number;
+    bestStreak: number;
+    lastPlayedDate: string | null;
+    lastResult: "won" | "lost" | null;
+    lastAttempts: number | null;
+  }>;
+  const toRecord = (record?: typeof rows[number]) => ({
+    highScore: Number(record?.highScore ?? 0),
+    wins: Number(record?.wins ?? 0),
+    losses: Number(record?.losses ?? 0),
+    gamesPlayed: Number(record?.gamesPlayed ?? 0),
+    currentStreak: Number(record?.currentStreak ?? 0),
+    bestStreak: Number(record?.bestStreak ?? 0),
+    lastPlayedDate: record?.lastPlayedDate ?? null,
+    lastResult: record?.lastResult ?? null,
+    lastAttempts: record?.lastAttempts ?? null,
+  });
+  res.set("Cache-Control", "no-store");
+  res.json({
+    my: toRecord(rows.find(record => Number(record.userId) === userId)),
+    other: toRecord(rows.find(record => Number(record.userId) === opponentId)),
+  });
+});
+
+router.post("/games/dm-records", requireAuth, async (req, res) => {
+  const userId = req.user!.id;
+  const opponentId = Number(req.body?.otherUserId);
+  const gameSlug = typeof req.body?.gameSlug === "string" ? req.body.gameSlug : "";
+  const highScore = Number(req.body?.score);
+  if (!highScoreGameSlugs.has(gameSlug) ||
+    !Number.isSafeInteger(opponentId) || opponentId <= 0 || opponentId === userId ||
+    !Number.isSafeInteger(highScore) || highScore <= 0 || highScore > 1_000_000_000) {
+    res.status(400).json({ error: "Geçersiz DM oyun rekoru" });
+    return;
+  }
+
+  await dmGameRecordsTableReady;
+  const result = await db.execute(sql`
+    INSERT INTO dm_game_records (user_id, opponent_id, game_slug, high_score)
+    VALUES (${userId}, ${opponentId}, ${gameSlug}, ${highScore})
+    ON CONFLICT (user_id, opponent_id, game_slug)
+    DO UPDATE SET
+      high_score = GREATEST(dm_game_records.high_score, EXCLUDED.high_score),
+      updated_at = NOW()
+    RETURNING high_score AS "highScore"
+  `);
+  res.set("Cache-Control", "no-store");
+  res.json({ gameSlug, highScore: Number(result.rows[0]?.highScore ?? highScore) });
+});
+
+router.post("/games/dm-wordle-records", requireAuth, async (req, res) => {
+  const userId = req.user!.id;
+  const opponentId = Number(req.body?.otherUserId);
+  const won = req.body?.won;
+  const attempts = Number(req.body?.attempts);
+  if (!Number.isSafeInteger(opponentId) || opponentId <= 0 || opponentId === userId ||
+    typeof won !== "boolean" || !Number.isSafeInteger(attempts) || attempts < 1 || attempts > 6) {
+    res.status(400).json({ error: "Geçersiz DM Wordle rekoru" });
+    return;
+  }
+
+  await dmGameRecordsTableReady;
+  const today = (() => {
+    const date = new Date();
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  })();
+  const existingResult = await db.execute(sql`
+    SELECT
+      high_score AS "highScore",
+      wins,
+      losses,
+      games_played AS "gamesPlayed",
+      current_streak AS "currentStreak",
+      best_streak AS "bestStreak",
+      last_played_date AS "lastPlayedDate",
+      last_result AS "lastResult",
+      last_attempts AS "lastAttempts"
+    FROM dm_game_records
+    WHERE user_id = ${userId} AND opponent_id = ${opponentId} AND game_slug = 'wordle'
+    LIMIT 1
+  `);
+  const existing = existingResult.rows[0] as {
+    highScore: number;
+    wins: number;
+    losses: number;
+    gamesPlayed: number;
+    currentStreak: number;
+    bestStreak: number;
+    lastPlayedDate: string | null;
+    lastResult: "won" | "lost" | null;
+    lastAttempts: number | null;
+  } | undefined;
+  if (existing?.lastPlayedDate === today) {
+    res.json(existing);
+    return;
+  }
+
+  const nextWins = Number(existing?.wins ?? 0) + (won ? 1 : 0);
+  const nextLosses = Number(existing?.losses ?? 0) + (won ? 0 : 1);
+  const nextStreak = won ? Number(existing?.currentStreak ?? 0) + 1 : 0;
+  const nextBestStreak = Math.max(Number(existing?.bestStreak ?? 0), nextStreak);
+  const nextHighScore = Math.max(Number(existing?.highScore ?? 0), won ? 7 - attempts : 0);
+  const result = await db.execute(sql`
+    INSERT INTO dm_game_records (
+      user_id, opponent_id, game_slug, high_score, wins, losses, games_played,
+      current_streak, best_streak, last_played_date, last_result, last_attempts
+    )
+    VALUES (
+      ${userId}, ${opponentId}, 'wordle', ${nextHighScore}, ${nextWins}, ${nextLosses},
+      ${Number(existing?.gamesPlayed ?? 0) + 1}, ${nextStreak}, ${nextBestStreak},
+      ${today}, ${won ? "won" : "lost"}, ${attempts}
+    )
+    ON CONFLICT (user_id, opponent_id, game_slug)
+    DO UPDATE SET
+      high_score = EXCLUDED.high_score,
+      wins = EXCLUDED.wins,
+      losses = EXCLUDED.losses,
+      games_played = EXCLUDED.games_played,
+      current_streak = EXCLUDED.current_streak,
+      best_streak = EXCLUDED.best_streak,
+      last_played_date = EXCLUDED.last_played_date,
+      last_result = EXCLUDED.last_result,
+      last_attempts = EXCLUDED.last_attempts,
+      updated_at = NOW()
+    RETURNING
+      high_score AS "highScore",
+      wins,
+      losses,
+      games_played AS "gamesPlayed",
+      current_streak AS "currentStreak",
+      best_streak AS "bestStreak",
+      last_played_date AS "lastPlayedDate",
+      last_result AS "lastResult",
+      last_attempts AS "lastAttempts"
+  `);
+  res.set("Cache-Control", "no-store");
+  res.json(result.rows[0]);
+});
+
 /* ── GET /api/games/records ──────────────────────────────────────────── */
 router.get("/games/records", requireAuth, async (req, res) => {
-  const myId        = (req as any).session?.userId as number;
+  const myId        = req.user!.id;
   const gameSlug    = (req.query.gameSlug as string) || "wordle";
   const otherUserId = req.query.otherUserId ? parseInt(req.query.otherUserId as string, 10) : null;
 
@@ -360,7 +729,7 @@ router.get("/games/records", requireAuth, async (req, res) => {
 
 /* ── POST /api/games/records ─────────────────────────────────────────── */
 router.post("/games/records", requireAuth, async (req, res) => {
-  const myId     = (req as any).session?.userId as number;
+  const myId     = req.user!.id;
   const { gameSlug = "wordle", won, attempts } = req.body as {
     gameSlug?: string; won: boolean; attempts: number;
   };

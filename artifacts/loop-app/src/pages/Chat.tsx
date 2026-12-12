@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Mic, Send, SquareSquare, X, Users, ImagePlus,
-  StopCircle, Plus, Smile, ArrowRight, MessageCircle, Reply, ShieldAlert, Bot,
+  StopCircle, Plus, Smile, ArrowRight, MessageCircle, Reply, ShieldAlert, Bot, Copy,
 } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import {
@@ -35,11 +35,27 @@ interface ActiveUser {
   lastSeenAt: string | null;
 }
 
+function isActiveUser(value: unknown): value is ActiveUser {
+  return typeof value === "object" && value !== null &&
+    "id" in value && typeof value.id === "number" &&
+    "username" in value && typeof value.username === "string" &&
+    "displayName" in value && typeof value.displayName === "string" &&
+    "avatarUrl" in value && (typeof value.avatarUrl === "string" || value.avatarUrl === null) &&
+    "lastSeenAt" in value && (typeof value.lastSeenAt === "string" || value.lastSeenAt === null);
+}
+
 interface MentionUser {
   id: number;
   username: string;
   displayName: string;
   avatarUrl: string | null;
+}
+
+interface ChatSticker {
+  id: number;
+  name: string;
+  mediaUrl: string;
+  isFavorite: boolean;
 }
 
 interface ChatRoom {
@@ -104,12 +120,25 @@ export default function Chat() {
   const [reportedMessageIds, setReportedMessageIds] = useState<Set<number>>(() => new Set());
   const [modiPendingAction, setModiPendingAction] = useState<number | null>(null);
   const chatMessagesParams = selectedChatRoom ? { roomId: selectedChatRoom.id } : undefined;
+  const chatMessagesQueryKey = getListChatMessagesQueryKey(chatMessagesParams);
   const { data: messages, isLoading, error: chatError } = useListChatMessages(chatMessagesParams, {
-    query: { queryKey: getListChatMessagesQueryKey(chatMessagesParams), retry: false },
+    query: { queryKey: chatMessagesQueryKey, retry: false },
   });
+  type ChatMessageItem = NonNullable<typeof messages>[number];
+  type ChatMessageLiker = { id: number; displayName: string; avatarUrl: string | null; emoji: string };
+  type ChatMessageWithLikes = ChatMessageItem & {
+    likeCount?: number;
+    reactionEmoji?: string | null;
+    likers?: ChatMessageLiker[];
+  };
   const sendMutation = useSendChatMessage();
   const queryClient = useQueryClient();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [animatedMessageId, setAnimatedMessageId] = useState<number | null>(null);
+  const lastMessageIdRef = useRef<number | null>(null);
+  const lastRoomIdRef = useRef<number | null>(selectedChatRoom?.id ?? null);
+  const nearBottomRef = useRef(true);
+  const optimisticMessageIdRef = useRef(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -170,6 +199,13 @@ export default function Chat() {
 
   // GIF state
   const [gifOpen, setGifOpen] = useState(false);
+  const [stickerOpen, setStickerOpen] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [chatMsgContext, setChatMsgContext] = useState<{ msg: ChatMessageItem; x: number; y: number } | null>(null);
+  const chatMsgLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [stickers, setStickers] = useState<ChatSticker[]>([]);
+  const [stickersLoading, setStickersLoading] = useState(false);
+  const [stickerSendingId, setStickerSendingId] = useState<number | null>(null);
 
   // Voice recording
   const [isRecording, setIsRecording] = useState(false);
@@ -193,6 +229,8 @@ export default function Chat() {
 
   // Active users panel
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]);
+  const [activeUsersStatus, setActiveUsersStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const activeUsersRequestRef = useRef<AbortController | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
 
   // @mention state
@@ -238,17 +276,44 @@ export default function Chat() {
   const touchStartY = useRef<number | null>(null);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const roomId = selectedChatRoom?.id ?? null;
+    if (lastRoomIdRef.current !== roomId) {
+      lastRoomIdRef.current = roomId;
+      lastMessageIdRef.current = null;
+      setAnimatedMessageId(null);
     }
-  }, [messages]);
+
+    const latestMessage = messages?.[messages.length - 1];
+    const container = scrollRef.current;
+    if (!latestMessage || !container) return;
+
+    if (lastMessageIdRef.current === null) {
+      lastMessageIdRef.current = latestMessage.id;
+      if (latestMessage.id < 0) setAnimatedMessageId(latestMessage.id);
+      container.scrollTo({ top: container.scrollHeight, behavior: "auto" });
+      return;
+    }
+    if (latestMessage.id === lastMessageIdRef.current) return;
+
+    lastMessageIdRef.current = latestMessage.id;
+    setAnimatedMessageId(latestMessage.id);
+    if (nearBottomRef.current) {
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      container.scrollTo({ top: container.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
+    }
+  }, [messages, selectedChatRoom?.id]);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: getListChatMessagesQueryKey() });
-    }, 3000);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !sendMutation.isPending) {
+        void queryClient.invalidateQueries({
+          queryKey: getListChatMessagesQueryKey(selectedChatRoom ? { roomId: selectedChatRoom.id } : undefined),
+          exact: true,
+        });
+      }
+    }, 2000);
     return () => clearInterval(interval);
-  }, [queryClient]);
+  }, [queryClient, selectedChatRoom?.id, sendMutation.isPending]);
 
   useEffect(() => {
     if (!selectedChatRoom) return;
@@ -325,15 +390,41 @@ export default function Chat() {
   }, []);
 
   const fetchActiveUsers = useCallback(async () => {
-    const res = await fetch("/api/chat/active-users");
-    if (res.ok) setActiveUsers(await res.json());
+    activeUsersRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeUsersRequestRef.current = controller;
+
+    try {
+      const response = await fetch("/api/chat/active-users", {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Active users request failed (${response.status})`);
+      const users: unknown = await response.json();
+      if (!Array.isArray(users) || !users.every(isActiveUser)) {
+        throw new Error("Active users response was invalid");
+      }
+
+      setActiveUsers(users);
+      setActiveUsersStatus("ready");
+    } catch {
+      if (controller.signal.aborted) return;
+      setActiveUsers([]);
+      setActiveUsersStatus("unavailable");
+    } finally {
+      if (activeUsersRequestRef.current === controller) activeUsersRequestRef.current = null;
+    }
   }, []);
 
   // Auto-refresh active users every 30s
   useEffect(() => {
-    fetchActiveUsers();
-    const t = setInterval(fetchActiveUsers, 30000);
-    return () => clearInterval(t);
+    void fetchActiveUsers();
+    const t = setInterval(() => void fetchActiveUsers(), 30000);
+    return () => {
+      clearInterval(t);
+      activeUsersRequestRef.current?.abort();
+    };
   }, [fetchActiveUsers]);
 
   // Poll typing state every 2s
@@ -481,22 +572,101 @@ export default function Chat() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
   };
 
-  const openGifPicker = () => { setGifOpen(true); };
+  const openGifPicker = () => {
+    setPlusOpen(false);
+    setStickerOpen(false);
+    setGifOpen(true);
+  };
+
+  const openStickerPicker = async () => {
+    setPlusOpen(false);
+    setStickerOpen(true);
+    setStickersLoading(true);
+    try {
+      const response = await fetch("/api/dm/stickers", { credentials: "include", cache: "no-store" });
+      if (!response.ok) throw new Error("Stickerlar yüklenemedi");
+      const data = await response.json();
+      setStickers(Array.isArray(data) ? data as ChatSticker[] : []);
+    } catch (error) {
+      setStickers([]);
+      toast({ title: "Stickerlar açılamadı", description: error instanceof Error ? error.message : "Tekrar dene.", variant: "destructive" });
+    } finally {
+      setStickersLoading(false);
+    }
+  };
+
+  const handleSendSticker = (sticker: ChatSticker) => {
+    if (!user || chatBanWarning || stickerSendingId !== null) return;
+    setStickerSendingId(sticker.id);
+    sendMutation.mutate({
+      data: {
+        type: "sticker",
+        content: sticker.name,
+        gifUrl: sticker.mediaUrl,
+        roomId: selectedChatRoom?.id,
+      },
+    }, {
+      onSuccess: () => {
+        setStickerOpen(false);
+        setStickerSendingId(null);
+        queryClient.invalidateQueries({ queryKey: getListChatMessagesQueryKey(selectedChatRoom ? { roomId: selectedChatRoom.id } : undefined) });
+      },
+      onError: (error: any) => {
+        setStickerSendingId(null);
+        if (error?.status === 403 || error?.message?.startsWith("HTTP 403")) {
+          setChatBanWarning(formatChatBanWarning(error.data?.reason, error.data?.expiresAt));
+        }
+        toast({ title: "Sticker gönderilemedi", description: error?.data?.reason || "Tekrar dene.", variant: "destructive" });
+      },
+    });
+  };
 
   const handleSend = () => {
-    if (chatBanWarning) return;
+    if (!user || chatBanWarning) return;
     const text = content.trim();
     if (!text) return;
     const finalContent = replyTo
       ? `__LOOP_REPLY__:${replyTo.displayName}:${replyTo.content.slice(0, 100)}\n${text}`
       : text;
+    const optimisticId = optimisticMessageIdRef.current--;
+    const optimisticMessage: ChatMessageItem = {
+      id: optimisticId,
+      userId: user.id,
+      user,
+      type: "text",
+      content: finalContent,
+      gifUrl: null,
+      voiceUrl: null,
+      voiceDuration: null,
+      roomId: selectedChatRoom?.id ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    nearBottomRef.current = true;
+    queryClient.setQueryData<NonNullable<typeof messages>>(chatMessagesQueryKey, (current) => [
+      ...(current ?? []),
+      optimisticMessage,
+    ]);
     setContent("");
     setMentionSearch(null);
     setMentionUsers([]);
     setReplyTo(null);
     sendMutation.mutate({ data: { type: "text", content: finalContent, roomId: selectedChatRoom?.id } }, {
-      onSuccess: () => queryClient.invalidateQueries({ queryKey: getListChatMessagesQueryKey() }),
+      onSuccess: (serverMessage) => {
+        if (lastMessageIdRef.current === optimisticId) lastMessageIdRef.current = serverMessage.id;
+        setAnimatedMessageId(serverMessage.id);
+        queryClient.setQueryData<NonNullable<typeof messages>>(chatMessagesQueryKey, (current) => [
+          ...(current ?? []).filter((message) => message.id !== optimisticId && message.id !== serverMessage.id),
+          serverMessage,
+        ]);
+      },
       onError: (error: any) => {
+        queryClient.setQueryData<NonNullable<typeof messages>>(chatMessagesQueryKey, (current) => {
+          const remainingMessages = (current ?? []).filter((message) => message.id !== optimisticId);
+          if (lastMessageIdRef.current === optimisticId) {
+            lastMessageIdRef.current = remainingMessages[remainingMessages.length - 1]?.id ?? null;
+          }
+          return remainingMessages;
+        });
         setContent(text);
         if (error?.data?.error === "modi_warning") {
           if (error.data.expiresAt) setChatBanWarning(formatChatBanWarning(error.data.reason, error.data.expiresAt));
@@ -742,7 +912,9 @@ export default function Chat() {
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 rounded-full bg-green-500" />
             <span className="font-semibold text-base">Çevrimiçi</span>
-            <span className="text-muted-foreground text-sm font-medium">{activeUsers.length || 87}</span>
+            <span className="text-muted-foreground text-sm font-medium">
+              {activeUsersStatus === "loading" ? "…" : activeUsersStatus === "unavailable" ? "—" : activeUsers.length}
+            </span>
           </div>
           <button onClick={() => setPanelOpen(false)} className="text-muted-foreground hover:text-foreground p-1 rounded-full hover:bg-muted transition-colors">
             <X className="w-5 h-5" />
@@ -751,31 +923,12 @@ export default function Chat() {
 
         {/* User list */}
         <div className="flex-1 overflow-y-auto py-2">
-          {activeUsers.length === 0 ? (
-            /* Placeholder users while loading / empty */
-            [
-              { name: "yosun", status: "Sohbette" },
-              { name: "ceraunopile", status: "Sohbette" },
-              { name: "elifx", status: "Sohbette" },
-              { name: "mert_07", status: "Sohbette" },
-              { name: "zeynep", status: "Sohbette" },
-              { name: "arda", status: "Sohbette" },
-              { name: "berkx", status: "Sohbette" },
-              { name: "defne", status: "Sohbette" },
-            ].map((u, i) => (
-              <div key={i} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/50 transition-colors cursor-default">
-                <div className="relative">
-                  <div className="w-11 h-11 rounded-full bg-muted flex items-center justify-center">
-                    <span className="text-base font-bold text-muted-foreground">{u.name.charAt(0).toUpperCase()}</span>
-                  </div>
-                  <div className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-primary border-2 border-background" />
-                </div>
-                <div>
-                  <p className="font-semibold text-sm">{u.name}</p>
-                  <p className="text-xs text-muted-foreground">{u.status}</p>
-                </div>
-              </div>
-            ))
+          {activeUsersStatus === "loading" ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Çevrimiçi kullanıcılar yükleniyor…</p>
+          ) : activeUsersStatus === "unavailable" ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Bağlantı kurulamadı; çevrimiçi kullanıcılar gösterilemiyor.</p>
+          ) : activeUsers.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">Şu anda çevrimiçi kimse yok.</p>
           ) : (
             activeUsers.map(u => (
               <button
@@ -828,7 +981,15 @@ export default function Chat() {
             <h1 className="font-black italic text-xl leading-tight tracking-tight">{selectedChatRoom?.name ?? "Genel Sohbet"}</h1>
             <div className="flex items-center gap-1.5">
               <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-              <span className="text-xs text-muted-foreground font-medium">{selectedChatRoom ? "Sohbet odası" : activeUsers.length > 0 ? `${activeUsers.length} çevrimiçi` : "Yükleniyor..."}</span>
+              <span className="text-xs text-muted-foreground font-medium">
+                {selectedChatRoom
+                  ? "Sohbet odası"
+                  : activeUsersStatus === "loading"
+                    ? "Yükleniyor…"
+                    : activeUsersStatus === "unavailable"
+                      ? "Çevrimiçi bilgisi yok"
+                      : `${activeUsers.length} çevrimiçi`}
+              </span>
             </div>
           </div>
 
@@ -870,6 +1031,7 @@ export default function Chat() {
             if (!el) return;
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
             const atBottom = distanceFromBottom < 80;
+            nearBottomRef.current = atBottom;
             setComposerShift(atBottom ? 0 : 38);
           }}
           style={{
@@ -898,14 +1060,45 @@ export default function Chat() {
           ) : (
             messages?.map((msg, idx) => {
               const isMe = msg.userId === user?.id;
+              const likedMessage = msg as ChatMessageWithLikes;
+              const messageLikers = likedMessage.likers ?? [];
+              const messageLikeCount = likedMessage.likeCount ?? 0;
+              const messageReactionBadge = messageLikeCount > 0 ? (
+                <div
+                  aria-label={`${messageLikeCount} beğeni`}
+                  className={`pointer-events-none mt-1 flex w-fit items-center rounded-full border border-border/60 bg-card/95 px-0.5 py-0.5 shadow-sm ${isMe ? "self-end" : "self-start"}`}
+                >
+                  {messageLikers.slice(0, 3).map((liker) => (
+                    <span key={liker.id} className="relative -ml-1 first:ml-0">
+                      <Avatar className="h-[18px] w-[18px] border border-background shadow-sm">
+                        <AvatarImage src={liker.avatarUrl || ""} />
+                        <AvatarFallback className="bg-primary/10 text-[7px] font-bold text-primary">
+                          {(liker.displayName || "?").charAt(0).toUpperCase()}
+                        </AvatarFallback>
+                      </Avatar>
+                      <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-background text-[7px] leading-none shadow-sm">
+                        {liker.emoji || likedMessage.reactionEmoji || doubleTapEmoji}
+                      </span>
+                    </span>
+                  ))}
+                  {messageLikeCount > messageLikers.length && (
+                    <span className="ml-0.5 px-0.5 text-[9px] font-medium text-muted-foreground">
+                      +{messageLikeCount - messageLikers.length}
+                    </span>
+                  )}
+                </div>
+              ) : null;
               const isBobi = String(msg.type) === "bobi" || msg.user?.username?.toLowerCase() === "bobi";
               const isModi = String(msg.type) === "modi" || msg.user?.username?.toLowerCase() === "modi";
               const prevMsg = messages[idx - 1];
               const sameUserAsPrev = prevMsg?.userId === msg.userId;
 
-              const msgPreview = (msg.type === "text" || isBobi || isModi) ? (msg.content ?? "").replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100) : msg.type === "gif" ? "GIF" : msg.voiceUrl ? "Sesli mesaj" : "Medya";
+              const msgPreview = (msg.type === "text" || isBobi || isModi) ? (msg.content ?? "").replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100) : msg.type === "gif" ? "GIF" : msg.type === "sticker" ? "Sticker" : msg.voiceUrl ? "Sesli mesaj" : "Medya";
               return (
-                <div key={msg.id} className={`relative ${sameUserAsPrev ? "mt-0.5" : "mt-4"}`}>
+                <div
+                  key={msg.id}
+                  className={`relative ${sameUserAsPrev ? "mt-0.5" : "mt-4"} ${animatedMessageId === msg.id ? (isMe ? "chat-message-enter-sent" : "chat-message-enter-received") : ""}`}
+                >
                   {/* Reply icon (fixed, revealed behind sliding row) */}
                   <div className="absolute left-2 top-1/2 -translate-y-1/2 z-0 pointer-events-none"
                     style={{ opacity: swipingMsgId === msg.id ? Math.min(swipeOffset / 48, 1) : 0, transition: swipingMsgId === msg.id ? "none" : "opacity 0.15s" }}>
@@ -934,7 +1127,25 @@ export default function Chat() {
                     </Avatar>
                   </button>
 
-                  <div className={`flex flex-col ${isMe ? "items-end" : "items-start"} max-w-[72%]`}>
+                  <div
+                    className={`flex min-w-0 flex-col ${isMe ? "items-end" : "items-start"} max-w-[72%]`}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setChatMsgContext({ msg, x: event.clientX, y: event.clientY });
+                    }}
+                    onTouchStart={(event) => {
+                      const x = event.touches[0].clientX;
+                      const y = event.touches[0].clientY;
+                      if (chatMsgLongPressRef.current) clearTimeout(chatMsgLongPressRef.current);
+                      chatMsgLongPressRef.current = setTimeout(() => {
+                        chatMsgLongPressRef.current = null;
+                        setChatMsgContext({ msg, x, y });
+                        if (navigator.vibrate) navigator.vibrate(20);
+                      }, 600);
+                    }}
+                    onTouchEnd={() => { if (chatMsgLongPressRef.current) { clearTimeout(chatMsgLongPressRef.current); chatMsgLongPressRef.current = null; } }}
+                    onTouchMove={() => { if (chatMsgLongPressRef.current) { clearTimeout(chatMsgLongPressRef.current); chatMsgLongPressRef.current = null; } }}
+                  >
                     {/* Sender name (only first in group) */}
                     {!isMe && !sameUserAsPrev && (
                       <button
@@ -953,48 +1164,44 @@ export default function Chat() {
                     {/* Text bubble */}
                     {(msg.type === "text" || isBobi || isModi) && (
                       <>
-                        <div
-                          className={`px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm overflow-hidden ${
-                            isMe
-                              ? "bg-primary/10 dark:bg-primary/20 text-foreground rounded-3xl rounded-br-md"
-                              : isModi
-                                ? "bg-violet-500/[0.06] border border-violet-400/30 text-foreground rounded-3xl rounded-bl-md"
-                              : isBobi
-                                ? "bg-primary/[0.07] border border-primary/30 text-foreground rounded-3xl rounded-bl-md shadow-[0_2px_12px_rgba(99,102,241,0.12)]"
-                                : "bg-card border border-border text-foreground rounded-3xl rounded-bl-md"
-                          }`}
-                          style={{ wordBreak: "break-word", overflowWrap: "anywhere" }}
-                        >
-                          {(() => {
-                            const c = msg.content ?? "";
-                            if (c.startsWith("__LOOP_REPLY__:")) {
-                              const withoutPrefix = c.slice("__LOOP_REPLY__:".length);
-                              const nl = withoutPrefix.indexOf("\n");
-                              const header = nl !== -1 ? withoutPrefix.slice(0, nl) : withoutPrefix;
-                              const actual = nl !== -1 ? withoutPrefix.slice(nl + 1) : "";
-                              const colon = header.indexOf(":");
-                              const refName = colon !== -1 ? header.slice(0, colon) : header;
-                              const refSnippet = colon !== -1 ? header.slice(colon + 1) : "";
-                              return (
-                                <>
-                                  <div className={`border-l-2 border-primary/60 pl-2 py-0.5 mb-2 rounded-sm overflow-hidden ${isMe ? "bg-primary/10" : "bg-muted/50"}`} style={{ maxWidth: "100%" }}>
-                                    <p className="text-[11px] font-bold text-primary leading-none truncate">{refName}</p>
-                                    <p className="text-[11px] text-muted-foreground leading-snug mt-0.5 overflow-hidden" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{refSnippet}</p>
-                                  </div>
-                                  {renderMessage(actual)}
-                                </>
-                              );
-                            }
-                            return renderMessage(c);
-                          })()}
-                        </div>
-                        {/* Like count if any */}
-                        {(msg as any).likeCount > 0 && (
-                          <div className="flex items-center gap-1 mt-1 ml-1">
-                            <span className="text-sm leading-none">{(msg as any).reactionEmoji || doubleTapEmoji}</span>
-                            <span className="text-xs text-muted-foreground">{(msg as any).likeCount}</span>
+                        <div className="flex w-fit max-w-full flex-col">
+                          <div
+                            className={`min-w-0 max-w-full px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm overflow-hidden ${
+                              isMe
+                                ? "bg-primary/10 dark:bg-primary/20 text-foreground rounded-3xl rounded-br-md"
+                                : isModi
+                                  ? "bg-violet-500/[0.06] border border-violet-400/30 text-foreground rounded-3xl rounded-bl-md"
+                                : isBobi
+                                  ? "bg-primary/[0.07] border border-primary/30 text-foreground rounded-3xl rounded-bl-md shadow-[0_2px_12px_rgba(99,102,241,0.12)]"
+                                  : "bg-card border border-border text-foreground rounded-3xl rounded-bl-md"
+                            }`}
+                            style={{ wordBreak: "break-word", overflowWrap: "anywhere" }}
+                          >
+                            {(() => {
+                              const c = msg.content ?? "";
+                              if (c.startsWith("__LOOP_REPLY__:")) {
+                                const withoutPrefix = c.slice("__LOOP_REPLY__:".length);
+                                const nl = withoutPrefix.indexOf("\n");
+                                const header = nl !== -1 ? withoutPrefix.slice(0, nl) : withoutPrefix;
+                                const actual = nl !== -1 ? withoutPrefix.slice(nl + 1) : "";
+                                const colon = header.indexOf(":");
+                                const refName = colon !== -1 ? header.slice(0, colon) : header;
+                                const refSnippet = colon !== -1 ? header.slice(colon + 1) : "";
+                                return (
+                                  <>
+                                    <div className={`mb-2 min-w-0 max-w-full overflow-hidden rounded-sm border-l-2 border-primary/60 py-0.5 pl-2 ${isMe ? "bg-primary/10" : "bg-muted/50"}`}>
+                                      <p className="text-[11px] font-bold text-primary leading-none truncate">{refName}</p>
+                                      <p className="mt-0.5 min-w-0 overflow-hidden text-[11px] leading-snug text-muted-foreground" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere", wordBreak: "break-word" }}>{refSnippet}</p>
+                                    </div>
+                                    {renderMessage(actual)}
+                                  </>
+                                );
+                              }
+                              return renderMessage(c);
+                            })()}
                           </div>
-                        )}
+                          {messageReactionBadge}
+                        </div>
                         {/* Timestamp */}
                         <span className="text-[10px] text-muted-foreground mt-0.5 mx-1">
                           {formatMsgTime(msg.createdAt)}
@@ -1004,8 +1211,13 @@ export default function Chat() {
 
                     {/* Image */}
                     {(msg.type as string) === "image" && msg.content && (
-                      <div className="rounded-2xl overflow-hidden border border-border max-w-[220px] shadow-sm">
-                        <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                      <div>
+                        <div className="flex w-fit max-w-[220px] flex-col">
+                          <div className="rounded-2xl overflow-hidden border border-border shadow-sm">
+                            <img src={msg.content} alt="görsel" className="w-full h-auto object-cover" />
+                          </div>
+                          {messageReactionBadge}
+                        </div>
                         <div className="text-[10px] text-muted-foreground px-3 py-1">{formatMsgTime(msg.createdAt)}</div>
                       </div>
                     )}
@@ -1013,7 +1225,20 @@ export default function Chat() {
                     {/* GIF */}
                     {msg.type === "gif" && msg.gifUrl && (
                       <div>
-                        <img src={msg.gifUrl} alt="GIF" className="rounded-2xl max-w-[200px] h-auto border border-border shadow-sm" />
+                        <div className="flex w-fit max-w-[200px] flex-col">
+                          <img src={msg.gifUrl} alt="GIF" className="rounded-2xl max-w-[200px] h-auto border border-border shadow-sm" />
+                          {messageReactionBadge}
+                        </div>
+                        <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
+                      </div>
+                    )}
+
+                    {msg.type === "sticker" && msg.gifUrl && (
+                      <div>
+                        <div className="flex w-fit max-w-[180px] flex-col">
+                          <img src={msg.gifUrl} alt={String(msg.content ?? "Sticker")} className="max-h-[180px] max-w-[180px] object-contain" />
+                          {messageReactionBadge}
+                        </div>
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
                     )}
@@ -1021,41 +1246,32 @@ export default function Chat() {
                     {/* Voice */}
                     {msg.type === "voice" && msg.voiceUrl && (
                       <div>
-                        <button
-                          onClick={() => handlePlayVoice(msg.id, msg.voiceUrl!)}
-                          className={`px-4 py-3 rounded-3xl flex items-center gap-3 transition-colors shadow-sm ${
-                            isMe
-                              ? "bg-primary/10 text-foreground rounded-br-md hover:bg-primary/20"
-                              : "bg-card border border-border text-foreground rounded-bl-md hover:bg-muted"
-                          }`}
-                        >
-                          {playingId === msg.id ? (
-                            <StopCircle className="w-5 h-5 flex-shrink-0 text-primary" />
-                          ) : (
-                            <div className="w-0 h-0 border-t-[6px] border-t-transparent border-l-[10px] border-l-primary border-b-[6px] border-b-transparent ml-0.5 flex-shrink-0" />
-                          )}
-                          <div className="flex gap-0.5 items-center h-4">
-                            {Array(14).fill(0).map((_, i) => (
-                              <div key={i} className={`w-0.5 rounded-full bg-primary/60 transition-all ${playingId === msg.id ? "animate-pulse" : ""}`}
-                                style={{ height: `${20 + Math.sin(i * 1.1) * 60}%` }} />
-                            ))}
-                          </div>
-                          <span className="text-xs font-mono text-muted-foreground">{msg.voiceDuration || 0}s</span>
-                        </button>
+                        <div className="flex w-fit flex-col">
+                          <button
+                            onClick={() => handlePlayVoice(msg.id, msg.voiceUrl!)}
+                            className={`px-4 py-3 rounded-3xl flex items-center gap-3 transition-colors shadow-sm ${
+                              isMe
+                                ? "bg-primary/10 text-foreground rounded-br-md hover:bg-primary/20"
+                                : "bg-card border border-border text-foreground rounded-bl-md hover:bg-muted"
+                            }`}
+                          >
+                            {playingId === msg.id ? (
+                              <StopCircle className="w-5 h-5 flex-shrink-0 text-primary" />
+                            ) : (
+                              <div className="w-0 h-0 border-t-[6px] border-t-transparent border-l-[10px] border-l-primary border-b-[6px] border-b-transparent ml-0.5 flex-shrink-0" />
+                            )}
+                            <div className="flex gap-0.5 items-center h-4">
+                              {Array(14).fill(0).map((_, i) => (
+                                <div key={i} className={`w-0.5 rounded-full bg-primary/60 transition-all ${playingId === msg.id ? "animate-pulse" : ""}`}
+                                  style={{ height: `${20 + Math.sin(i * 1.1) * 60}%` }} />
+                              ))}
+                            </div>
+                            <span className="text-xs font-mono text-muted-foreground">{msg.voiceDuration || 0}s</span>
+                          </button>
+                          {messageReactionBadge}
+                        </div>
                         <span className="text-[10px] text-muted-foreground ml-1">{formatMsgTime(msg.createdAt)}</span>
                       </div>
-                    )}
-                    {user && !isMe && !isBobi && !isModi && ["text", "gif", "image", "voice"].includes(String(msg.type)) && (
-                      <button
-                        type="button"
-                        disabled={reportedMessageIds.has(msg.id) || modiPendingAction === msg.id}
-                        onClick={() => void reportChatMessage(msg.id)}
-                        className="ml-1 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
-                        aria-label="Mesajı Modi’ye bildir"
-                      >
-                        <ShieldAlert className="h-3 w-3" />
-                        {reportedMessageIds.has(msg.id) ? "Bildirildi" : "Bildir"}
-                      </button>
                     )}
                   </div>
                   </div>
@@ -1145,6 +1361,79 @@ export default function Chat() {
           )}
         </div>
 
+        {chatMsgContext && (
+          <>
+            <div className="fixed inset-0 z-[70]" onClick={() => setChatMsgContext(null)} />
+            <div
+              role="menu"
+              aria-label="Mesaj aksiyonları"
+              className="fixed z-[71] min-w-[184px] overflow-hidden rounded-2xl border border-border/60 bg-card shadow-2xl"
+              style={{
+                left: Math.max(8, Math.min(chatMsgContext.x - 92, window.innerWidth - 192)),
+                top: Math.max(8, Math.min(chatMsgContext.y - 18, window.innerHeight - 210)),
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60"
+                onClick={() => {
+                  const msg = chatMsgContext.msg;
+                  const preview = msg.content
+                    ? msg.content.replace(/^__LOOP_REPLY__:[^\n]+\n/, "").slice(0, 100)
+                    : msg.type === "gif" ? "GIF" : msg.type === "sticker" ? "Sticker" : msg.voiceUrl ? "Sesli mesaj" : "Medya";
+                  setReplyTo({ id: msg.id, content: preview, displayName: msg.user?.displayName ?? "Kullanıcı" });
+                  setChatMsgContext(null);
+                }}
+              >
+                <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-primary/10"><Reply className="h-3.5 w-3.5 text-primary" /></span>
+                Yanıtla
+              </button>
+
+              {chatMsgContext.msg.content && String(chatMsgContext.msg.type) === "text" && (
+                <>
+                  <div className="mx-3 h-px bg-border/40" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-muted/60"
+                    onClick={() => {
+                      const text = (chatMsgContext.msg.content ?? "").replace(/^__LOOP_REPLY__:[^\n]+\n/, "");
+                      navigator.clipboard?.writeText(text).then(() => toast({ title: "Kopyalandı", duration: 1500 })).catch(() => toast({ title: "Kopyalanamadı", variant: "destructive" }));
+                      setChatMsgContext(null);
+                    }}
+                  >
+                    <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-muted"><Copy className="h-3.5 w-3.5 text-muted-foreground" /></span>
+                    Kopyala
+                  </button>
+                </>
+              )}
+
+              {user && chatMsgContext.msg.userId !== user.id &&
+                !["bobi", "modi"].includes(String(chatMsgContext.msg.user?.username ?? "").toLowerCase()) &&
+                String(chatMsgContext.msg.type) !== "bobi" && String(chatMsgContext.msg.type) !== "modi" && (
+                <>
+                  <div className="mx-3 h-px bg-border/40" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={reportedMessageIds.has(chatMsgContext.msg.id) || modiPendingAction === chatMsgContext.msg.id}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                    onClick={() => {
+                      const messageId = chatMsgContext.msg.id;
+                      setChatMsgContext(null);
+                      void reportChatMessage(messageId);
+                    }}
+                  >
+                    <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-destructive/10"><ShieldAlert className="h-3.5 w-3.5 text-destructive" /></span>
+                    {reportedMessageIds.has(chatMsgContext.msg.id) ? "Bildirildi" : "Bildir"}
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+
         {/* Reply preview bar */}
         {replyTo && (
           <div className="px-4 py-2 bg-muted/40 border-t border-border flex items-center gap-3">
@@ -1167,6 +1456,38 @@ export default function Chat() {
           />
         )}
 
+        {stickerOpen && (
+          <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3 right-3 z-[60] max-h-[min(55vh,460px)] overflow-hidden rounded-2xl border border-border bg-card shadow-xl md:left-1/2 md:right-auto md:w-[28rem] md:-translate-x-1/2">
+            <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold">Stickerlar</p>
+                <p className="text-[11px] text-muted-foreground">Genel sohbete sticker gönder</p>
+              </div>
+              <button type="button" onClick={() => setStickerOpen(false)} aria-label="Sticker panelini kapat" className="rounded-full p-1.5 hover:bg-muted">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid max-h-[min(38vh,330px)] grid-cols-4 gap-2 overflow-y-auto p-3 sm:grid-cols-6">
+              {stickersLoading ? (
+                <p className="col-span-full py-8 text-center text-sm text-muted-foreground">Stickerlar yükleniyor…</p>
+              ) : stickers.length ? stickers.map(sticker => (
+                <button
+                  type="button"
+                  key={sticker.id}
+                  disabled={stickerSendingId === sticker.id}
+                  onClick={() => handleSendSticker(sticker)}
+                  aria-label={`${sticker.name} sticker'ını gönder`}
+                  className="flex aspect-square min-w-0 items-center justify-center rounded-xl p-2 hover:bg-muted disabled:opacity-50"
+                >
+                  <img src={sticker.mediaUrl} alt={sticker.name} loading="lazy" className="max-h-full max-w-full object-contain" />
+                </button>
+              )) : (
+                <p className="col-span-full py-8 text-center text-sm text-muted-foreground">Gönderilecek sticker bulunamadı.</p>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ── Input bar ── */}
         <div
           className="relative z-20 border-t border-border bg-background/85 px-3 py-3 pb-[calc(0.625rem+env(safe-area-inset-bottom))] backdrop-blur-md shadow-[0_-10px_25px_rgba(0,0,0,0.08)]"
@@ -1177,6 +1498,25 @@ export default function Chat() {
             transition: isMobile ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 220ms cubic-bezier(0.22, 1, 0.36, 1)" : undefined,
           }}
         >
+          {plusOpen && (
+            <div role="menu" aria-label="Gönderi ekleri" className="absolute bottom-full left-3 z-40 mb-2 w-44 overflow-hidden rounded-2xl border border-border/50 bg-card shadow-xl">
+              <button type="button" onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }} className="flex w-full items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10"><ImagePlus className="h-4 w-4 text-primary" /></span>
+                Görüntü
+              </button>
+              <div className="mx-3 h-px bg-border/40" />
+              <button type="button" onClick={() => { setPlusOpen(false); openGifPicker(); }} className="flex w-full items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-pink-500/10 text-[11px] font-black text-pink-500">GIF</span>
+                GIF
+              </button>
+              <div className="mx-3 h-px bg-border/40" />
+              <button type="button" onClick={() => { setPlusOpen(false); void openStickerPicker(); }} className="flex w-full items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-muted/60">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-yellow-500/10 text-lg">😊</span>
+                Sticker
+              </button>
+            </div>
+          )}
+
           {/* @mention dropdown */}
           {mentionSearch !== null && mentionUsers.length > 0 && (
             <div className="absolute bottom-full left-3 right-3 mb-1 bg-popover border border-border rounded-2xl shadow-lg overflow-hidden z-20">
@@ -1245,9 +1585,12 @@ export default function Chat() {
               <>
                 {/* + button */}
                 <button
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => { setPlusOpen(value => !value); setGifOpen(false); setStickerOpen(false); }}
                   disabled={!!chatBanWarning}
-                  className="w-10 h-10 rounded-full border border-border flex items-center justify-center text-foreground hover:bg-muted transition-colors flex-shrink-0"
+                  aria-haspopup="menu"
+                  aria-expanded={plusOpen}
+                  aria-label="Gönderi ekleri"
+                  className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors flex-shrink-0 ${plusOpen ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground hover:bg-muted"}`}
                 >
                   <Plus className="w-5 h-5" />
                 </button>

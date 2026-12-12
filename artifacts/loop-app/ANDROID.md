@@ -1,17 +1,13 @@
 # Android app
 
-The Android app is bundled locally. For a same-Wi-Fi debug build it uses Capacitor's native HTTP transport to reach the HTTPS frontend proxy on the configured LAN IP. The debug build trusts the local development CA only for that IP; release builds use the normal system certificate store. The computer's frontend (port 3000), API (port 8080), and database must remain running; the phone must be on the same Wi-Fi.
+The Android app opens the live local site at `http://10.211.197.95:3000`. Keep the computer's frontend (port 3000), API (port 8080), and database running, and connect the phone to the same Wi-Fi network. If the computer's LAN IP changes, update `server.url` in `capacitor.config.ts` and the matching domain in `android/app/src/main/res/xml/network_security_config.xml`, then rebuild and sync.
 
 From the `artifacts/loop-app` directory in PowerShell:
 
 ```powershell
-$env:VITE_API_BASE_URL = "https://10.225.73.95:3000"
-pnpm run mobile:build
-pnpm run mobile:add:android
 pnpm run mobile:sync
-pnpm run mobile:open
+Set-Location android
+.\gradlew.bat assembleDebug
 ```
 
-Install Java 21 and the Android SDK (including Android SDK Platform 36 or newer) and configure `JAVA_HOME` and `ANDROID_HOME` before opening or building the generated Android project. `mobile:sync` rebuilds the web bundle and copies it into the Android project.
-
-Mobile login sessions are persisted with Android Keystore-backed secure storage and sent to the API as bearer tokens. Use a public HTTPS API origin for production builds.
+Install Java 21 and the Android SDK (including Android SDK Platform 36 or newer), and configure `JAVA_HOME` and `ANDROID_HOME` before building.

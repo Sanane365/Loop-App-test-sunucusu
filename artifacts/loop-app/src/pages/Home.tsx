@@ -5,9 +5,10 @@ import { AppLayout } from "@/components/layout/AppLayout";
 import { revealVideoAfterFrame } from "@/lib/video-visibility";
 import { StoryRow } from "@/components/shared/StoryRow";
 import { PostCard } from "@/components/shared/PostCard";
+import { SponsoredPostCard } from "@/components/shared/SponsoredPostCard";
 import { UserNameWithDecorations } from "@/components/shared/UserNameWithDecorations";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Plus, TrendingUp, UserCheck, Leaf, Sparkles, SlidersHorizontal, Pencil, BarChart2, AlignLeft, Bot, Send, ChevronRight, MessageCircle, X, BookOpen, Play, Heart, Share2, Bookmark, MoreHorizontal, Music2, UserPlus, Search, Volume2, VolumeX, Hash } from "lucide-react";
+import { Plus, TrendingUp, UserCheck, Leaf, Sparkles, SlidersHorizontal, Pencil, BarChart2, AlignLeft, Bot, Send, ChevronRight, MessageCircle, X, BookOpen, Play, Heart, Share2, Bookmark, MoreHorizontal, Music2, UserPlus, Search, Volume2, VolumeX, Hash, Pin, BarChart3 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { Link, useLocation } from "wouter";
 import { Header } from "@/components/layout/Header";
@@ -15,8 +16,9 @@ import { BottomNav } from "@/components/layout/BottomNav";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { splitVideoForStories } from "@/lib/storyVideo";
+import { appendStoryDurationToUrl, splitVideoForStories } from "@/lib/storyVideo";
 import { useLanguage } from "@/hooks/use-language";
+import { CommentPollCard, CommentPollComposer, isCommentPollDraftValid, type CommentPollData, type CommentPollDraft } from "@/components/shared/CommentPoll";
 
 type FilterType = "trend" | "takipte" | "yeni" | "bulten" | "sana-ozel" | "anonim-sorular" | "kitaplar";
 
@@ -36,6 +38,7 @@ type HomeMiniLoop = {
   badgeAssetUrl?: string | null;
   badgeLabel?: string | null;
   isFollowing?: boolean;
+  hasUnvotedCommentPoll?: boolean;
 };
 
 const formatLoopViews = (value: number | string | undefined) => {
@@ -84,8 +87,20 @@ const formatRealCounter = (value: number) => {
 type LoopPhotoDetail = {
   id: number;
   title?: string;
+  sender?: { id: number; username?: string; displayName?: string | null } | null;
   reactions: Array<{ emoji: string; user?: { id: number; displayName?: string | null; avatarUrl?: string | null } | null }>;
-  replies: Array<{ content: string; user?: { id: number; displayName?: string | null; avatarUrl?: string | null } | null; createdAt: string }>;
+  replies: Array<{
+    id: number;
+    replyToId?: number | null;
+    userId: number;
+    content: string;
+    likeCount?: number;
+    isLiked?: boolean;
+    pinned?: boolean;
+    user?: { id: number; username?: string; displayName?: string | null; avatarUrl?: string | null } | null;
+    createdAt: string;
+      poll?: CommentPollData | null;
+  }>;
 };
 
 function LoopCommentBottomSheet({
@@ -97,19 +112,37 @@ function LoopCommentBottomSheet({
   commentText,
   setCommentText,
   submittingComment,
+  onRefreshDetail,
 }: {
   loop: HomeMiniLoop;
   detail?: LoopPhotoDetail | null;
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: () => Promise<void>;
+  onSubmit: (poll?: CommentPollDraft) => Promise<void>;
   commentText: string;
   setCommentText: (value: string) => void;
   submittingComment: boolean;
+  onRefreshDetail: (loopId: number) => Promise<void>;
 }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
   const [dragOffset, setDragOffset] = useState(0);
+  const [likeOverrides, setLikeOverrides] = useState<Record<number, { liked: boolean; count: number }>>({});
+  const [pinOverrides, setPinOverrides] = useState<Record<number, boolean>>({});
+  const [likePending, setLikePending] = useState<Record<number, boolean>>({});
+  const [pinPending, setPinPending] = useState<Record<number, boolean>>({});
+  const [isCreatingPoll, setIsCreatingPoll] = useState(false);
+  const [pollDraft, setPollDraft] = useState<CommentPollDraft>({ question: "", options: ["", ""] });
   const startYRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
+  const isLoopOwner = !!user && user.id === detail?.sender?.id;
+
+  useEffect(() => {
+    setLikeOverrides({});
+    setPinOverrides({});
+    setLikePending({});
+    setPinPending({});
+  }, [loop.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -137,9 +170,83 @@ function LoopCommentBottomSheet({
     startYRef.current = null;
   };
 
+  const submitComment = async () => {
+    if (isCreatingPoll && !isCommentPollDraftValid(pollDraft)) {
+      toast({ title: "Anketi tamamla", description: "Soru ve 2–4 farklı seçenek ekle.", variant: "destructive" });
+      return;
+    }
+    try {
+      await onSubmit(isCreatingPoll ? pollDraft : undefined);
+      if (isCreatingPoll) {
+        setIsCreatingPoll(false);
+        setPollDraft({ question: "", options: ["", ""] });
+      }
+    } catch {
+      toast({ title: "Yorum gönderilemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    }
+  };
+
+  const toggleReplyLike = async (reply: LoopPhotoDetail["replies"][number]) => {
+    if (!user) {
+      toast({ title: "Yorumu beğenmek için giriş yapmalısın", variant: "destructive" });
+      return;
+    }
+    if (likePending[reply.id]) return;
+    const previous = likeOverrides[reply.id] ?? {
+      liked: reply.isLiked ?? false,
+      count: reply.likeCount ?? 0,
+    };
+    const liked = !previous.liked;
+    const count = Math.max(0, previous.count + (liked ? 1 : -1));
+    setLikeOverrides(current => ({ ...current, [reply.id]: { liked, count } }));
+    setLikePending(current => ({ ...current, [reply.id]: true }));
+    try {
+      const response = await fetch(`/api/loop/photos/${loop.id}/replies/${reply.id}/like`, {
+        method: liked ? "POST" : "DELETE",
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Loop comment like request failed");
+      const result = await response.json() as { liked: boolean; likeCount: number };
+      setLikeOverrides(current => ({ ...current, [reply.id]: { liked: result.liked, count: result.likeCount } }));
+      await onRefreshDetail(loop.id);
+    } catch {
+      setLikeOverrides(current => ({ ...current, [reply.id]: previous }));
+      toast({ title: "Yorum beğenisi kaydedilemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    } finally {
+      setLikePending(current => ({ ...current, [reply.id]: false }));
+    }
+  };
+
+  const toggleReplyPin = async (reply: LoopPhotoDetail["replies"][number]) => {
+    if (!isLoopOwner || pinPending[reply.id]) return;
+    const previous = pinOverrides[reply.id] ?? Boolean(reply.pinned);
+    const pinned = !previous;
+    setPinOverrides(current => ({ ...current, [reply.id]: pinned }));
+    setPinPending(current => ({ ...current, [reply.id]: true }));
+    try {
+      const response = await fetch(`/api/loop/photos/${loop.id}/replies/${reply.id}/pin`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned }),
+      });
+      if (!response.ok) throw new Error("Loop comment pin request failed");
+      const result = await response.json() as { pinned: boolean };
+      setPinOverrides(current => ({ ...current, [reply.id]: result.pinned }));
+      await onRefreshDetail(loop.id);
+    } catch {
+      setPinOverrides(current => ({ ...current, [reply.id]: previous }));
+      toast({ title: "Yorum sabitlenemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    } finally {
+      setPinPending(current => ({ ...current, [reply.id]: false }));
+    }
+  };
+
   if (!isOpen) return null;
 
-  const replies = detail?.replies ?? [];
+  const replies = [...(detail?.replies ?? [])].sort((a, b) =>
+    Number(Boolean(pinOverrides[b.id] ?? b.pinned)) - Number(Boolean(pinOverrides[a.id] ?? a.pinned)),
+  );
 
   return (
     <div className="fixed inset-0 z-[60]" onClick={onClose}>
@@ -181,8 +288,11 @@ function LoopCommentBottomSheet({
               <p className="text-sm">İlk yorumu sen yap!</p>
             </div>
           ) : (
-            replies.map((reply, idx) => (
-              <div key={`${reply.content}-${reply.user?.displayName ?? "anon"}-${idx}`} className="flex gap-2.5">
+            replies.map((reply) => {
+              const like = likeOverrides[reply.id] ?? { liked: reply.isLiked ?? false, count: reply.likeCount ?? 0 };
+              const pinned = pinOverrides[reply.id] ?? Boolean(reply.pinned);
+              return (
+              <div key={reply.id} className="flex gap-2.5">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                   {(reply.user?.displayName || "K").charAt(0).toUpperCase()}
                 </div>
@@ -192,21 +302,75 @@ function LoopCommentBottomSheet({
                     <span className="text-[11px] text-muted-foreground">· {new Date(reply.createdAt || Date.now()).toLocaleDateString("tr-TR", { day: "numeric", month: "short" })}</span>
                   </div>
                   <p className="text-[14px] leading-[1.45] text-foreground break-words whitespace-pre-wrap">{reply.content}</p>
+                  {reply.poll && (
+                    <CommentPollCard
+                      poll={reply.poll}
+                      onVoteSuccess={() => void onRefreshDetail(loop.id)}
+                    />
+                  )}
+                  <div className="mt-1 flex items-center gap-3">
+                    {isLoopOwner && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleReplyPin(reply)}
+                        disabled={pinPending[reply.id]}
+                        aria-label={pinned ? "Yorum sabitlemesini kaldır" : "Yorumu sabitle"}
+                        aria-pressed={pinned}
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold disabled:opacity-50 ${pinned ? "text-amber-500" : "text-muted-foreground hover:text-amber-400"}`}
+                      >
+                        <Pin className={`h-3 w-3 ${pinned ? "fill-current" : ""}`} />
+                        {pinned ? "Sabitlendi" : "Sabitle"}
+                      </button>
+                    )}
+                    {pinned && !isLoopOwner && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-500">
+                        <Pin className="h-3 w-3 fill-current" /> Sabitlendi
+                      </span>
+                    )}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void toggleReplyLike(reply)}
+                  disabled={likePending[reply.id]}
+                  aria-label={like.liked ? "Yorum beğenisini kaldır" : "Yorumu beğen"}
+                  aria-pressed={like.liked}
+                  className={`mt-0.5 flex shrink-0 flex-col items-center gap-0.5 p-1 transition-colors hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-wait disabled:opacity-60 ${like.liked ? "text-rose-500" : "text-muted-foreground"}`}
+                >
+                  <Heart className={`h-4 w-4 ${like.liked ? "fill-current" : ""}`} />
+                  <span className="text-[10px]">{formatRealCounter(like.count)}</span>
+                </button>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
         <div className="border-t border-border/60 p-3">
+          {isCreatingPoll && isLoopOwner && (
+            <div className="mb-2">
+              <CommentPollComposer value={pollDraft} onChange={setPollDraft} />
+            </div>
+          )}
           <div className="flex items-center gap-2 rounded-full border border-border bg-muted/50 px-2 py-2">
+            {isLoopOwner && (
+              <button
+                type="button"
+                onClick={() => setIsCreatingPoll((value) => !value)}
+                aria-label={isCreatingPoll ? "Anketi kaldır" : "Anket ekle"}
+                aria-pressed={isCreatingPoll}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${isCreatingPoll ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-muted"}`}
+              >
+                <BarChart3 className="h-4 w-4" />
+              </button>
+            )}
             <input
               value={commentText}
               onChange={(event) => setCommentText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  void onSubmit();
+                  void submitComment();
                 }
               }}
               placeholder="Yorum yaz..."
@@ -214,8 +378,8 @@ function LoopCommentBottomSheet({
             />
             <button
               type="button"
-              disabled={!commentText.trim() || submittingComment}
-              onClick={() => void onSubmit()}
+              disabled={(!commentText.trim() && !isCreatingPoll) || submittingComment}
+              onClick={() => void submitComment()}
               className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50"
             >
               {submittingComment ? <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent" /> : <Send className="h-4 w-4" />}
@@ -320,7 +484,10 @@ function LoopShareBottomSheet({
           const upload = await fetch("/api/stories/upload", { method: "POST", body: formData });
           if (!upload.ok) { allOk = false; break; }
           const uploadedUrl = (await upload.json()).url as string;
-          mediaUrl = `${uploadedUrl}${uploadedUrl.includes("?") ? "&" : "?"}story-share=loop:${loop.id}`;
+          mediaUrl = appendStoryDurationToUrl(
+            `${uploadedUrl}${uploadedUrl.includes("?") ? "&" : "?"}story-share=loop:${loop.id}`,
+            storyFile.storyDuration,
+          );
         }
         const r = await fetch("/api/stories", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaUrl, mediaType: storyMediaType }) });
         if (!r.ok) { allOk = false; break; }
@@ -531,6 +698,9 @@ function LoopFeatureCard({
 
   const likeCount = detail ? detail.reactions.length : 0;
   const commentCount = detail ? detail.replies.length : 0;
+  const hasUnvotedPoll = detail
+    ? detail.replies.some((reply) => reply.poll && reply.poll.voted === null)
+    : Boolean(loop.hasUnvotedCommentPoll);
 
   const handleLike = async (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -550,21 +720,25 @@ function LoopFeatureCard({
     }
   };
 
-  const handleCommentSubmit = async () => {
-    if (!commentText.trim()) return;
+  const handleCommentSubmit = async (poll?: CommentPollDraft) => {
+    if (!commentText.trim() && !poll) return;
     setSubmittingComment(true);
     try {
       const response = await fetch(`/api/loop/photos/${loop.id}/reply`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: commentText.trim() }),
+        body: JSON.stringify({ content: commentText.trim(), poll }),
       });
-      if (response.ok) {
-        setCommentText("");
-        setCommentOpen(true);
-        await onRefreshDetail(loop.id);
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.error || "Yorum gönderilemedi");
       }
+      setCommentText("");
+      setCommentOpen(true);
+      await onRefreshDetail(loop.id);
+    } catch (error) {
+      throw error;
     } finally {
       setSubmittingComment(false);
     }
@@ -620,7 +794,7 @@ function LoopFeatureCard({
           <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 pb-2 pt-4 sm:px-5 sm:pt-5">
             <div className="flex min-w-0 items-center gap-3">
               {loop.avatar ? (
-                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-cover shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+                <img src={loop.avatar} alt={loop.creator} className="h-11 w-11 rounded-full border border-white/20 object-contain object-center shadow-[0_0_16px_rgba(255,255,255,0.12)]" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
               ) : (
                 <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[13px] font-black text-white">
                   {avatarInitial}
@@ -667,7 +841,8 @@ function LoopFeatureCard({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                setCommentOpen(v => !v);
+                setCommentOpen(true);
+                void onRefreshDetail(loop.id);
               }}
               className="flex flex-col items-center gap-1 rounded-full border border-white/10 bg-black/20 p-1 text-white backdrop-blur-sm"
               aria-label="Yorumları aç"
@@ -676,6 +851,7 @@ function LoopFeatureCard({
                 <MessageCircle className="h-5 w-5" />
               </div>
               <span className="text-[12px] font-bold text-white/80">{formatRealCounter(commentCount)}</span>
+              {hasUnvotedPoll && <span className="whitespace-nowrap rounded-full bg-primary/85 px-2 py-1 text-[9px] font-bold text-white">Sende oyla</span>}
             </button>
 
             <button
@@ -786,6 +962,7 @@ function LoopFeatureCard({
         commentText={commentText}
         setCommentText={setCommentText}
         submittingComment={submittingComment}
+        onRefreshDetail={onRefreshDetail}
       />
 
       <LoopShareBottomSheet
@@ -847,7 +1024,7 @@ function MiniLoopCard({ loop, onOpen }: { loop: HomeMiniLoop; onOpen: (loop: Hom
         )}
         <div className="mb-1.5 flex items-center gap-1.5">
           {loop.avatar ? (
-            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-cover" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+            <img src={loop.avatar} alt={loop.creator} className="h-7 w-7 rounded-full border border-white/20 object-contain object-center" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
           ) : (
             <div className="flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-white/10 text-[10px] font-black text-white">
               {avatarInitial}
@@ -1105,6 +1282,7 @@ export default function Home() {
               badgeAssetUrl: loop.sender?.badgeAssetUrl || null,
               badgeLabel: loop.sender?.badgeLabel || null,
               isFollowing: Boolean(loop.sender?.isFollowing),
+              hasUnvotedCommentPoll: Boolean(loop.hasUnvotedCommentPoll),
             };
           })
           .sort((a, b) => Number(b.mediaType === "video") - Number(a.mediaType === "video") || b.id - a.id);
@@ -1471,7 +1649,7 @@ export default function Home() {
                               <span className="text-xs text-muted-foreground">Anonim soru →</span>
                               <Link href={`/profile/${q.username}`} className="flex items-center gap-1.5 group">
                                 {q.avatar_url ? (
-                                  <img src={q.avatar_url} className="w-5 h-5 rounded-full object-cover border border-border" alt={q.display_name} />
+                                  <img src={q.avatar_url} className="w-5 h-5 rounded-full object-contain object-center border border-border" alt={q.display_name} />
                                 ) : (
                                   <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-[9px] font-bold text-primary">
                                     {q.display_name?.charAt(0)}
@@ -1493,7 +1671,7 @@ export default function Home() {
                             <div className="flex gap-2 items-start mb-2">
                               <div className="flex-shrink-0 mt-0.5">
                                 {q.avatar_url ? (
-                                  <img src={q.avatar_url} className="w-6 h-6 rounded-full object-cover border border-border" alt={q.display_name} />
+                                  <img src={q.avatar_url} className="w-6 h-6 rounded-full object-contain object-center border border-border" alt={q.display_name} />
                                 ) : (
                                   <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center text-[10px] font-bold text-primary">
                                     {q.display_name?.charAt(0)}
@@ -1534,7 +1712,7 @@ export default function Home() {
                                   <div key={c.id} className="flex gap-2 items-start">
                                     <div className="w-5 h-5 rounded-full bg-muted flex-shrink-0 overflow-hidden mt-0.5">
                                       {c.avatar_url
-                                        ? <img src={c.avatar_url} className="w-full h-full object-cover" alt={c.display_name} />
+                                        ? <img src={c.avatar_url} className="w-full h-full object-contain object-center" alt={c.display_name} />
                                         : <span className="w-full h-full flex items-center justify-center text-[8px] font-bold">{c.display_name?.charAt(0)}</span>}
                                     </div>
                                     <div className="flex-1 bg-muted/60 rounded-xl px-2.5 py-1.5">
@@ -1671,12 +1849,15 @@ export default function Home() {
                   <div key={i} className="mx-4 mb-4 h-80 bg-card animate-pulse rounded-2xl border border-border" />
                 ))
               ) : posts?.length === 0 ? (
-                <div className="text-center py-16 text-muted-foreground">
-                  <p className="font-medium">{activeTag ? `#${activeTag} konusu için henüz gönderi yok` : "Henüz gönderi yok"}</p>
-                  {activeFilter === "bulten" && (
-                    <p className="text-sm mt-1">İlk bülten gönderisini paylaş!</p>
-                  )}
-                </div>
+                <>
+                  <div className="text-center py-16 text-muted-foreground">
+                    <p className="font-medium">{activeTag ? `#${activeTag} konusu için henüz gönderi yok` : "Henüz gönderi yok"}</p>
+                    {activeFilter === "bulten" && (
+                      <p className="text-sm mt-1">İlk bülten gönderisini paylaş!</p>
+                    )}
+                  </div>
+                  <SponsoredPostCard />
+                </>
               ) : (
                 <div className="instagram-feed">
                   {posts?.map((post, index) => (
@@ -1684,6 +1865,7 @@ export default function Home() {
                       <div id={`post-card-${post.id}`}>
                         <PostCard post={post} />
                       </div>
+                      {index === 0 && <SponsoredPostCard />}
                       {(index + 1) % 30 === 0 && miniLoops.length > 0 && (
                         <div className="border-y border-border bg-background px-4 py-4">
                           <div className="mb-2 flex items-center gap-2">
@@ -1817,7 +1999,7 @@ export default function Home() {
 
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#090611] via-[#090611]/70 to-transparent p-4">
                 <div className="mb-3 flex items-center gap-2">
-                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-cover" />
+                  <img src={selectedLoop.avatar} alt={selectedLoop.creator} className="h-9 w-9 rounded-full border border-white/20 object-contain object-center" />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-white">{selectedLoop.creator}</p>
                     <p className="truncate text-[10px] text-violet-100/80">{selectedLoop.tag}</p>

@@ -435,6 +435,11 @@ export default function Admin() {
     votes?: Record<string, number>;
     cover?: string; status: "ongoing" | "completed";
     published: boolean; updatedAt: string;
+    eventTag?: string;
+    theme?: "night" | "ember" | "ocean" | "mint";
+    eventDate?: string;
+    alternateText?: string;
+    ctaLabel?: string;
   }
   const [interactiveStories, setInteractiveStories] = useState<InteractiveStory[]>([]);
   const [interactiveTitle, setInteractiveTitle] = useState("");
@@ -454,6 +459,9 @@ export default function Admin() {
   const [eventCover, setEventCover] = useState("");
   const [eventTheme, setEventTheme] = useState<"night" | "ember" | "ocean" | "mint">("night");
   const [eventOptions, setEventOptions] = useState(["", ""]);
+  const [eventDate, setEventDate] = useState("");
+  const [eventAlternateText, setEventAlternateText] = useState("");
+  const [eventCtaLabel, setEventCtaLabel] = useState("Devamını oku");
   const [eventSaving, setEventSaving] = useState(false);
 
   const fetchInteractiveStories = async () => {
@@ -482,10 +490,13 @@ export default function Admin() {
           cover: eventCover,
           options: options.map(label => ({ label })),
           status: "ongoing",
+          eventDate,
+          alternateText: eventAlternateText,
+          ctaLabel: eventCtaLabel,
         }),
       });
       if (!response.ok) throw new Error();
-      setEventTitle(""); setEventDescription(""); setEventTag(""); setEventCover(""); setEventTheme("night"); setEventOptions(["", ""]);
+      setEventTitle(""); setEventDescription(""); setEventTag(""); setEventCover(""); setEventTheme("night"); setEventOptions(["", ""]); setEventDate(""); setEventAlternateText(""); setEventCtaLabel("Devamını oku");
       toast({ title: "Etkinlik yayınlandı", duration: 2000 });
       fetchInteractiveStories();
     } catch {
@@ -609,11 +620,12 @@ export default function Admin() {
   };
 
   // Yoldaş yönetimi
-  interface CompanionRow { id: number; slug: string; name: string; description: string | null; imageUrl: string; published: boolean; }
+  interface CompanionRow { id: number; slug: string; name: string; description: string | null; imageUrl: string; holdSceneUrl?: string | null; published: boolean; }
   const [companions, setCompanions] = useState<CompanionRow[]>([]);
   const [compName, setCompName] = useState("");
   const [compDesc, setCompDesc] = useState("");
   const [compFile, setCompFile] = useState<File | null>(null);
+  const [compSceneFile, setCompSceneFile] = useState<File | null>(null);
   const [compUploading, setCompUploading] = useState(false);
 
   type LiveStatus = "enabled" | "coming_soon" | "disabled";
@@ -948,16 +960,38 @@ export default function Admin() {
       fd.append("name", compName.trim());
       fd.append("description", compDesc.trim());
       fd.append("image", compFile);
+      if (compSceneFile) fd.append("holdScene", compSceneFile);
       const r = await fetch("/api/admin/companions", { method: "POST", body: fd });
       if (r.ok) {
         toast({ title: "✅ Yoldaş eklendi!", duration: 2000 });
-        setCompName(""); setCompDesc(""); setCompFile(null);
+        setCompName(""); setCompDesc(""); setCompFile(null); setCompSceneFile(null);
         fetchCompanions();
       } else {
         const e = await r.json().catch(() => ({}));
         toast({ title: "Hata", description: e.error || "Yoldaş dosyası yüklenemedi", variant: "destructive" });
       }
     } finally { setCompUploading(false); }
+  };
+
+  const handleUploadCompanionScene = async (id: number, file: File) => {
+    const fd = new FormData();
+    fd.append("holdScene", file);
+    const r = await fetch(`/api/admin/companions/${id}/hold-scene`, { method: "PATCH", body: fd });
+    if (r.ok) {
+      toast({ title: "Basılı tutma fotoğrafı kaydedildi", duration: 1800 });
+      fetchCompanions();
+    } else {
+      const e = await r.json().catch(() => ({}));
+      toast({ title: "Fotoğraf kaydedilemedi", description: e.error || "Tekrar dene.", variant: "destructive" });
+    }
+  };
+
+  const handleDeleteCompanionScene = async (id: number) => {
+    const r = await fetch(`/api/admin/companions/${id}/hold-scene`, { method: "DELETE" });
+    if (r.ok) {
+      toast({ title: "Basılı tutma fotoğrafı kaldırıldı", duration: 1500 });
+      fetchCompanions();
+    }
   };
 
   const handleDeleteCompanion = async (id: number) => {
@@ -1819,13 +1853,30 @@ export default function Admin() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <Input placeholder="Etkinlik başlığı" value={eventTitle} onChange={e => setEventTitle(e.target.value)} />
                 <Input placeholder="Yarışma etiketi" value={eventTag} onChange={e => setEventTag(e.target.value)} />
+                <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Sonraki etkinlik tarihi</span><Input type="date" value={eventDate} onChange={e => setEventDate(e.target.value)} /></label>
+                <Input placeholder="Buton yazısı" value={eventCtaLabel} onChange={e => setEventCtaLabel(e.target.value)} />
                 <Select value={eventTheme} onValueChange={value => setEventTheme(value as typeof eventTheme)}><SelectTrigger><SelectValue placeholder="Tema" /></SelectTrigger><SelectContent><SelectItem value="night">Karanlık fantastik</SelectItem><SelectItem value="ember">Kor ateşi</SelectItem><SelectItem value="ocean">Gece mavisi</SelectItem><SelectItem value="mint">Nane neon</SelectItem></SelectContent></Select>
                 <label className="flex cursor-pointer items-center gap-2 rounded-md border border-input px-3 text-sm text-muted-foreground"><Upload className="h-4 w-4 text-cyan-500" />{eventCover ? "Fotoğraf seçildi" : "Kart fotoğrafı ekle"}<input type="file" accept="image/*" className="hidden" onChange={event => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => setEventCover(typeof reader.result === "string" ? reader.result : ""); reader.readAsDataURL(file); }} /></label>
               </div>
               <Textarea className="mt-3" rows={3} placeholder="Etkinlik açıklaması" value={eventDescription} onChange={e => setEventDescription(e.target.value)} />
+              <Textarea className="mt-3" rows={3} placeholder="Diğer dil metni (isteğe bağlı)" value={eventAlternateText} onChange={e => setEventAlternateText(e.target.value)} />
               <div className="mt-3 grid gap-2 sm:grid-cols-2">{eventOptions.map((option, index) => <Input key={index} placeholder={`Seçenek ${index + 1}`} value={option} onChange={e => setEventOptions(current => current.map((item, itemIndex) => itemIndex === index ? e.target.value : item))} />)}</div>
               {eventOptions.length < 4 && <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => setEventOptions(current => [...current, ""])}><Plus className="mr-1 h-3.5 w-3.5" />Seçenek ekle</Button>}
               <Button type="button" className="mt-4 gap-2" disabled={eventSaving || !eventTitle.trim()} onClick={handleCreateEvent}><Vote className="h-4 w-4" />{eventSaving ? "Yayınlanıyor..." : "Etkinliği yayınla"}</Button>
+            </div>
+            <div className="space-y-2">
+              {interactiveStories.filter(story => Boolean(story.eventTag)).map(story => (
+                <div key={story.id} className="flex items-center gap-3 rounded-xl border border-border bg-card p-3">
+                  {story.cover && <img src={story.cover} alt="" className="h-14 w-10 shrink-0 rounded-lg object-cover" />}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold">{story.title}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{story.eventTag} · {story.eventDate || "Tarih yok"} · {story.status === "completed" ? "Tamamlandı" : "Devam ediyor"}</p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => void handleToggleInteractive(story.id)}>{story.published ? "Yayından al" : "Yayınla"}</Button>
+                  <Button size="icon" variant="ghost" onClick={() => void handleDeleteInteractive(story.id)} aria-label={`${story.title} etkinliğini sil`}><Trash2 className="h-4 w-4" /></Button>
+                </div>
+              ))}
+              {interactiveStories.filter(story => Boolean(story.eventTag)).length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Henüz kitap etkinliği yayınlanmadı.</p>}
             </div>
           </TabsContent>
 
@@ -2601,6 +2652,18 @@ export default function Admin() {
                   onChange={e => setCompFile(e.target.files?.[0] ?? null)}
                 />
               </label>
+              <label className="flex items-center gap-2 cursor-pointer w-fit">
+                <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-fuchsia-300/40 hover:border-fuchsia-400 transition-colors text-sm text-muted-foreground">
+                  <ImageIcon className="w-4 h-4" />
+                  {compSceneFile ? compSceneFile.name : "Basılı tutma arka plan fotoğrafı seç…"}
+                </div>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={e => setCompSceneFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
               <Button
                 size="sm"
                 disabled={!compFile || !compName.trim() || compUploading}
@@ -2646,6 +2709,25 @@ export default function Admin() {
                     <p className="text-[10px] text-muted-foreground/60 font-mono">slug: {c.slug}</p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <label className="flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-fuchsia-300/30 px-2 text-[10px] font-bold text-fuchsia-600 hover:bg-fuchsia-500/10">
+                      <ImageIcon className="h-3 w-3" />
+                      {c.holdSceneUrl ? "Sahneyi değiştir" : "Basılı sahne"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={event => {
+                          const file = event.target.files?.[0];
+                          if (file) void handleUploadCompanionScene(c.id, file);
+                          event.target.value = "";
+                        }}
+                      />
+                    </label>
+                    {c.holdSceneUrl && (
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => void handleDeleteCompanionScene(c.id)} aria-label={`${c.name} basılı tutma sahnesini kaldır`}>
+                        <XCircle className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                     {/* Yayınla / Taslağa al */}
                     {isAdmin && c.slug !== "bear" && (
                       <Button

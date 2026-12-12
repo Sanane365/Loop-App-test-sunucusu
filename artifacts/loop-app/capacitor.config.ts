@@ -7,6 +7,11 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
   },
+  server: {
+    url: "http://10.211.197.95:3000",
+    cleartext: true,
+    allowNavigation: ["10.211.197.95"],
+  },
   plugins: {
     CapacitorHttp: {
       enabled: true,

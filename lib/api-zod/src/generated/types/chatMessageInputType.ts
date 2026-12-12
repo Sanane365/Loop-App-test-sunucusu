@@ -12,4 +12,5 @@ export type ChatMessageInputType = typeof ChatMessageInputType[keyof typeof Chat
 export const ChatMessageInputType = {
   text: 'text',
   gif: 'gif',
+  sticker: 'sticker',
 } as const;

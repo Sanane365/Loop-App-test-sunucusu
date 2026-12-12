@@ -80,6 +80,7 @@ type BookComment = {
   text: string;
   mediaUrl?: string;
   replyToId?: string;
+  pinned?: boolean;
   likes: number;
   likedBy?: number[];
   createdAt: string;
@@ -174,8 +175,9 @@ router.get("/books", async (_req, res) => {
 router.get("/books/:id/comments", (req, res) => {
   const bookId = String(req.params.id);
   const comments = readComments()[bookId] ?? [];
-  return res.json(comments.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(comment => ({
+  return res.json(comments.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(comment => ({
     ...comment,
+    pinned: Boolean(comment.pinned),
     liked: req.user?.id ? (comment.likedBy ?? []).includes(req.user.id) : false,
     poll: comment.poll ? { ...comment.poll, voted: req.user?.id ? comment.poll.votedBy?.[String(req.user.id)] ?? null : null } : undefined,
   })));
@@ -206,6 +208,24 @@ router.post("/books/:id/comments", requireAuth, (req, res) => {
   all[bookId] = [comment, ...(all[bookId] ?? [])];
   writeComments(all);
   return res.status(201).json(comment);
+});
+
+router.patch("/books/:id/comments/:commentId/pin", requireAuth, (req, res) => {
+  const bookId = String(req.params.id);
+  const commentId = String(req.params.commentId);
+  const pinned = req.body?.pinned;
+  if (typeof pinned !== "boolean") return res.status(400).json({ error: "Geçersiz sabitleme isteği" });
+
+  const book = readBooks().find(item => item.id === bookId && item.status === "published");
+  if (!book) return res.status(404).json({ error: "Kitap bulunamadı" });
+  if (book.authorId !== req.user!.id) return res.status(403).json({ error: "Yorumları yalnızca kitabın yazarı sabitleyebilir" });
+
+  const all = readComments();
+  const comment = (all[bookId] ?? []).find(item => item.id === commentId);
+  if (!comment) return res.status(404).json({ error: "Yorum bulunamadı" });
+  comment.pinned = pinned;
+  writeComments(all);
+  return res.json({ pinned });
 });
 
 router.post("/books/:id/comments/:commentId/like", requireAuth, (req, res) => {

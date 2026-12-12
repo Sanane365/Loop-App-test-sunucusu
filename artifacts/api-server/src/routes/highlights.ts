@@ -12,26 +12,47 @@ const getMediaItems = (mediaUrl: string, mediaType: string) => {
   } catch {}
   return [{ mediaUrl, mediaType }];
 };
-void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlights (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_url text NOT NULL, media_type text NOT NULL DEFAULT 'image', label text NOT NULL, caption text NOT NULL DEFAULT '', created_at timestamp NOT NULL DEFAULT now())`).catch(() => {});
-void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_views (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, viewer_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, viewed_at timestamp NOT NULL DEFAULT now(), UNIQUE(highlight_id, viewer_id))`).catch(() => {});
+await db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlights (id serial PRIMARY KEY, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_url text NOT NULL, media_type text NOT NULL DEFAULT 'image', label text NOT NULL, caption text NOT NULL DEFAULT '', created_at timestamp NOT NULL DEFAULT now())`);
+await db.execute(sql`ALTER TABLE profile_highlights ADD COLUMN IF NOT EXISTS cover_media_url text`);
+await db.execute(sql`ALTER TABLE profile_highlights ADD COLUMN IF NOT EXISTS cover_media_type text`);
+await db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_views (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, viewer_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_item_index integer NOT NULL DEFAULT 0, viewed_at timestamp NOT NULL DEFAULT now())`);
+await db.execute(sql`ALTER TABLE profile_highlight_views ADD COLUMN IF NOT EXISTS media_item_index integer NOT NULL DEFAULT 0`);
+await db.execute(sql`ALTER TABLE profile_highlight_views DROP CONSTRAINT IF EXISTS profile_highlight_views_highlight_id_viewer_id_key`);
+await db.execute(sql`ALTER TABLE profile_highlight_views DROP CONSTRAINT IF EXISTS profile_highlight_views_highlight_id_viewer_id_unique`);
+await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS profile_highlight_views_media_item_unique_idx ON profile_highlight_views (highlight_id, viewer_id, media_item_index)`);
 void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_likes (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at timestamp NOT NULL DEFAULT now(), UNIQUE(highlight_id, user_id))`).catch(() => {});
 void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_replies (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, content text NOT NULL, media_item_index integer NOT NULL DEFAULT 0, created_at timestamp NOT NULL DEFAULT now())`).catch(() => {});
 void db.execute(sql`ALTER TABLE profile_highlight_replies ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT false`).catch(() => {});
 void db.execute(sql`ALTER TABLE profile_highlight_replies ADD COLUMN IF NOT EXISTS media_item_index integer NOT NULL DEFAULT 0`).catch(() => {});
 void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_likes (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_item_index integer NOT NULL DEFAULT 0, created_at timestamp NOT NULL DEFAULT now(), UNIQUE(highlight_id, user_id, media_item_index))`).catch(() => {});
 void db.execute(sql`ALTER TABLE profile_highlight_likes ADD COLUMN IF NOT EXISTS media_item_index integer NOT NULL DEFAULT 0`).catch(() => {});
-void db.execute(sql`CREATE TABLE IF NOT EXISTS profile_highlight_views (id serial PRIMARY KEY, highlight_id integer NOT NULL REFERENCES profile_highlights(id) ON DELETE CASCADE, viewer_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_item_index integer NOT NULL DEFAULT 0, viewed_at timestamp NOT NULL DEFAULT now(), UNIQUE(highlight_id, viewer_id, media_item_index))`).catch(() => {});
-void db.execute(sql`ALTER TABLE profile_highlight_views ADD COLUMN IF NOT EXISTS media_item_index integer NOT NULL DEFAULT 0`).catch(() => {});
-void db.execute(sql`ALTER TABLE profile_highlights ADD COLUMN IF NOT EXISTS cover_media_url text`).catch(() => {});
-void db.execute(sql`ALTER TABLE profile_highlights ADD COLUMN IF NOT EXISTS cover_media_type text`).catch(() => {});
 
 router.get("/users/:userId/highlights", async (req, res) => {
   const userId = Number(req.params.userId);
   const rows = await db.select().from(highlightsTable).where(eq(highlightsTable.userId, userId)).orderBy(desc(highlightsTable.createdAt));
-  res.json(rows.map(row => {
+  const viewerId = req.user?.id;
+  const result = await Promise.all(rows.map(async row => {
     const mediaItems = getMediaItems(row.mediaUrl, row.mediaType);
-    return { ...row, mediaUrl: row.coverMediaUrl ?? mediaItems[0]?.mediaUrl ?? row.mediaUrl, mediaType: row.coverMediaType ?? mediaItems[0]?.mediaType ?? row.mediaType, mediaItems };
+    const views = viewerId
+      ? await db.select({ mediaItemIndex: highlightViewsTable.mediaItemIndex })
+        .from(highlightViewsTable)
+        .where(and(
+          eq(highlightViewsTable.highlightId, row.id),
+          eq(highlightViewsTable.viewerId, viewerId),
+        ))
+      : [];
+    const viewedItems = new Set(views.map(view => view.mediaItemIndex));
+    const hasUnviewed = mediaItems.some((_, index) => !viewedItems.has(index));
+    return {
+      ...row,
+      mediaUrl: row.coverMediaUrl ?? mediaItems[0]?.mediaUrl ?? row.mediaUrl,
+      mediaType: row.coverMediaType ?? mediaItems[0]?.mediaType ?? row.mediaType,
+      mediaItems,
+      hasUnviewed,
+    };
   }));
+  res.set("Cache-Control", "private, no-store");
+  res.json(result);
 });
 
 router.post("/highlights", requireAuth, async (req, res) => {
@@ -73,9 +94,36 @@ router.post("/highlights/:id/cover", requireAuth, async (req, res) => {
 });
 
 router.post("/highlights/:id/view", requireAuth, async (req, res) => {
+  const highlightId = Number(req.params.id);
   const mediaItemIndex = Number(req.body?.mediaItemIndex ?? req.query?.mediaItemIndex ?? 0);
-  await db.insert(highlightViewsTable).values({ highlightId: Number(req.params.id), viewerId: req.user!.id, mediaItemIndex }).onConflictDoUpdate({ target: [highlightViewsTable.highlightId, highlightViewsTable.viewerId, highlightViewsTable.mediaItemIndex], set: { viewedAt: sql`now()` } });
-  res.json({ ok: true });
+  if (!Number.isInteger(highlightId) || highlightId < 1 || !Number.isInteger(mediaItemIndex) || mediaItemIndex < 0) {
+    res.status(400).json({ error: "Geçersiz öne çıkan veya medya sırası" });
+    return;
+  }
+  const [highlight] = await db.select().from(highlightsTable).where(eq(highlightsTable.id, highlightId)).limit(1);
+  if (!highlight) {
+    res.status(404).json({ error: "Öne çıkan bulunamadı" });
+    return;
+  }
+  const mediaItems = getMediaItems(highlight.mediaUrl, highlight.mediaType);
+  if (mediaItemIndex >= mediaItems.length) {
+    res.status(400).json({ error: "Öne çıkan medyası bulunamadı" });
+    return;
+  }
+  await db.insert(highlightViewsTable)
+    .values({ highlightId, viewerId: req.user!.id, mediaItemIndex })
+    .onConflictDoUpdate({
+      target: [highlightViewsTable.highlightId, highlightViewsTable.viewerId, highlightViewsTable.mediaItemIndex],
+      set: { viewedAt: sql`now()` },
+    });
+  const views = await db.select({ mediaItemIndex: highlightViewsTable.mediaItemIndex })
+    .from(highlightViewsTable)
+    .where(and(
+      eq(highlightViewsTable.highlightId, highlightId),
+      eq(highlightViewsTable.viewerId, req.user!.id),
+    ));
+  const viewedItems = new Set(views.map(view => view.mediaItemIndex));
+  res.json({ ok: true, hasUnviewed: mediaItems.some((_, index) => !viewedItems.has(index)) });
 });
 
 router.get("/highlights/:id/viewers", requireAuth, async (req, res) => {

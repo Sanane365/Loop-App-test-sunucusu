@@ -17,5 +17,6 @@ export const highlightViewsTable = pgTable("profile_highlight_views", {
   id: serial("id").primaryKey(),
   highlightId: integer("highlight_id").notNull().references(() => highlightsTable.id, { onDelete: "cascade" }),
   viewerId: integer("viewer_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+  mediaItemIndex: integer("media_item_index").notNull().default(0),
   viewedAt: timestamp("viewed_at").defaultNow().notNull(),
-}, (table) => ({ uniqueView: unique().on(table.highlightId, table.viewerId) }));
+}, (table) => ({ uniqueView: unique().on(table.highlightId, table.viewerId, table.mediaItemIndex) }));

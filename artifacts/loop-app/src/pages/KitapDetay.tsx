@@ -2,11 +2,12 @@ import { useState, useEffect, useRef } from "react";
 import { useLocation, useParams } from "wouter";
 import {
   ArrowLeft, BookOpen, Eye, Hash, Clock, ChevronDown, ChevronUp,
-  List, Play, Pause, Bookmark, Heart, Share2, ChevronRight, Star, X, Volume2, VolumeX, MessageCircle, Send, Plus, ImagePlus, Smile, Search,
+  List, Play, Pause, Bookmark, Heart, Share2, ChevronRight, Star, X, Volume2, VolumeX, MessageCircle, Send, Plus, ImagePlus, Smile, Search, Pin,
 } from "lucide-react";
 import { getDraft, type Draft, type DraftChapter } from "@/lib/draftStore";
 import { useAuth } from "@/lib/auth";
 import GifPicker from "@/components/shared/GifPicker";
+import { useToast } from "@/hooks/use-toast";
 
 const READING_PROGRESS_KEY = "loop_reading_progress_v3";
 const LIBRARY_SAVED_KEY = "loop_library_saved_v1";
@@ -15,7 +16,7 @@ const BOOK_COMMENTS_KEY = "loop_book_comments_v1";
 
 type LibraryEntry = { id: string; savedAt: string; book: Record<string, unknown> };
 type BookPoll = { question: string; options: string[]; votes: number[]; voted?: number | null };
-type BookComment = { id: string; bookId: string; userId?: number; text: string; author: string; createdAt: string; likes?: number; liked?: boolean; mediaUrl?: string; replyToId?: string; poll?: BookPoll };
+type BookComment = { id: string; bookId: string; userId?: number; text: string; author: string; createdAt: string; likes?: number; liked?: boolean; pinned?: boolean; mediaUrl?: string; replyToId?: string; poll?: BookPoll };
 
 function readLibraryEntries(key: string): LibraryEntry[] {
   try {
@@ -385,6 +386,8 @@ export default function KitapDetay() {
   const [shareSent, setShareSent] = useState<Set<number>>(new Set());
   const [commentText, setCommentText] = useState("");
   const [comments, setComments] = useState<BookComment[]>([]);
+  const [commentLikePending, setCommentLikePending] = useState<Record<string, boolean>>({});
+  const [commentPinPending, setCommentPinPending] = useState<Record<string, boolean>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollQuestion, setPollQuestion] = useState("");
@@ -395,6 +398,7 @@ export default function KitapDetay() {
   const [gifPanelOpen, setGifPanelOpen] = useState(false);
   const commentMediaRef = useRef<HTMLInputElement>(null);
   const { user } = useAuth();
+  const { toast } = useToast();
 
   useEffect(() => {
     if (id) {
@@ -570,18 +574,55 @@ export default function KitapDetay() {
   };
 
   const toggleCommentLike = async (commentId: string) => {
-    if (!id) return;
+    if (!id || !user || commentLikePending[commentId]) {
+      if (!user) toast({ title: "Yorumu beğenmek için giriş yapmalısın", variant: "destructive" });
+      return;
+    }
+    const comment = comments.find(item => item.id === commentId);
+    if (!comment) return;
+    const liked = !comment.liked;
+    const likes = Math.max(0, (comment.likes ?? 0) + (liked ? 1 : -1));
+    setCommentLikePending(current => ({ ...current, [commentId]: true }));
+    setComments(current => current.map(item => item.id === commentId ? { ...item, liked, likes } : item));
     try {
       const response = await fetch(`/api/books/${id}/comments/${commentId}/like`, { method: "POST", credentials: "include" });
       if (response.ok) {
         const result = await response.json() as { liked: boolean; likes: number };
         setComments(current => current.map(comment => comment.id === commentId ? { ...comment, liked: result.liked, likes: result.likes } : comment));
-        return;
+      } else {
+        throw new Error("Book comment like request failed");
       }
-    } catch { /* local fallback below */ }
-    const next = comments.map(comment => comment.id === commentId ? { ...comment, liked: !comment.liked, likes: Math.max(0, (comment.likes ?? 0) + (comment.liked ? -1 : 1)) } : comment);
-    writeBookComments(id, next);
-    setComments(next);
+    } catch {
+      setComments(current => current.map(item => item.id === commentId ? { ...item, liked: comment.liked, likes: comment.likes ?? 0 } : item));
+      toast({ title: "Yorum beğenisi kaydedilemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    } finally {
+      setCommentLikePending(current => ({ ...current, [commentId]: false }));
+    }
+  };
+
+  const toggleCommentPin = async (commentId: string) => {
+    if (!id || !user || !isBookOwner || commentPinPending[commentId]) return;
+    const comment = comments.find(item => item.id === commentId);
+    if (!comment) return;
+    const pinned = !comment.pinned;
+    setCommentPinPending(current => ({ ...current, [commentId]: true }));
+    setComments(current => current.map(item => item.id === commentId ? { ...item, pinned } : item));
+    try {
+      const response = await fetch(`/api/books/${id}/comments/${commentId}/pin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ pinned }),
+      });
+      if (!response.ok) throw new Error("Book comment pin request failed");
+      const result = await response.json() as { pinned: boolean };
+      setComments(current => current.map(item => item.id === commentId ? { ...item, pinned: result.pinned } : item));
+    } catch {
+      setComments(current => current.map(item => item.id === commentId ? { ...item, pinned: !pinned } : item));
+      toast({ title: "Yorum sabitlenemedi", description: "Lütfen tekrar deneyin.", variant: "destructive" });
+    } finally {
+      setCommentPinPending(current => ({ ...current, [commentId]: false }));
+    }
   };
 
   const addPoll = async () => {
@@ -637,9 +678,13 @@ export default function KitapDetay() {
     setComments(next);
   };
 
+  const isBookOwner = !!book && Number((book as Draft & { authorId?: number }).authorId) === Number(user?.id);
+
   const renderBookComment = (comment: BookComment, isReply = false) => (
     <article key={comment.id} className={`rounded-2xl border border-white/8 bg-white/[0.03] p-3 ${isReply ? "ml-5 border-l-violet-400/40" : ""}`}>
-      <div className="flex items-center justify-between"><div><p className="text-[11px] font-bold text-slate-200">{comment.author}</p><time className="text-[9px] text-slate-600">{timeAgo(comment.createdAt)}</time></div><button type="button" onClick={() => toggleCommentLike(comment.id)} className={`flex items-center gap-1 text-[10px] ${comment.liked ? "text-rose-400" : "text-slate-500"}`}><Heart className={`h-3.5 w-3.5 ${comment.liked ? "fill-current" : ""}`} /> {comment.likes ?? 0}</button></div>
+      <div className="flex items-center justify-between"><div><p className="text-[11px] font-bold text-slate-200">{comment.author}</p><time className="text-[9px] text-slate-600">{timeAgo(comment.createdAt)}</time></div><button type="button" onClick={() => void toggleCommentLike(comment.id)} disabled={commentLikePending[comment.id]} aria-label={comment.liked ? "Yorum beğenisini kaldır" : "Yorumu beğen"} aria-pressed={Boolean(comment.liked)} className={`flex items-center gap-1 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${comment.liked ? "text-rose-400" : "text-slate-500 hover:text-rose-400"}`}><Heart className={`h-3.5 w-3.5 ${comment.liked ? "fill-current" : ""}`} /> {comment.likes ?? 0}</button></div>
+      {isBookOwner && comment.userId !== undefined && <button type="button" onClick={() => void toggleCommentPin(comment.id)} disabled={commentPinPending[comment.id]} aria-label={comment.pinned ? "Yorum sabitlemesini kaldır" : "Yorumu sabitle"} aria-pressed={Boolean(comment.pinned)} className={`mt-2 inline-flex items-center gap-1 text-[10px] font-semibold disabled:opacity-50 ${comment.pinned ? "text-amber-300" : "text-slate-500 hover:text-amber-300"}`}><Pin className={`h-3 w-3 ${comment.pinned ? "fill-current" : ""}`} />{comment.pinned ? "Sabitlendi" : "Sabitle"}</button>}
+      {comment.pinned && <p className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300"><Pin className="h-3 w-3 fill-current" />Yazar tarafından sabitlendi</p>}
       {comment.replyToId && <p className="mt-1 text-[10px] text-violet-300">Bir yoruma yanıt</p>}
       {comment.text && <p className="mt-2 text-[12px] leading-relaxed text-slate-300">{comment.text}</p>}
       {comment.mediaUrl && <img src={comment.mediaUrl} alt="Yorum görseli" className="mt-2 max-h-40 max-w-full rounded-xl object-cover" />}
@@ -950,7 +995,7 @@ export default function KitapDetay() {
                   <button type="button" onClick={addPoll} disabled={!pollQuestion.trim() || pollOptions.some(option => !option.trim())} className="mt-3 rounded-xl bg-violet-600 px-3 py-2 text-xs font-bold disabled:opacity-40">Anketi yayınla</button>
                 </div>
               )}
-              {comments.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">İlk yorumu sen yap.</p> : comments.filter(comment => !comment.replyToId).map(comment => <div key={comment.id} className="space-y-2">{renderBookComment(comment)}{comments.filter(reply => reply.replyToId === comment.id).map(reply => renderBookComment(reply, true))}</div>)}
+              {comments.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">İlk yorumu sen yap.</p> : comments.filter(comment => !comment.replyToId).sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))).map(comment => <div key={comment.id} className="space-y-2">{renderBookComment(comment)}{comments.filter(reply => reply.replyToId === comment.id).map(reply => renderBookComment(reply, true))}</div>)}
             </div>
             {gifPanelOpen && <GifPicker onSelect={url => { setCommentMediaUrl(url); setGifPanelOpen(false); }} onClose={() => setGifPanelOpen(false)} />}
             <div className="relative flex items-center gap-2 border-t border-white/10 px-4 pb-7 pt-3">

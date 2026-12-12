@@ -37,8 +37,17 @@ export const loopPhotoRepliesTable = pgTable("loop_photo_replies", {
   photoId: integer("photo_id").notNull().references(() => loopPhotosTable.id, { onDelete: "cascade" }),
   userId: integer("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
   content: text("content").notNull(),
+  replyToId: integer("reply_to_id"),
+  pinned: boolean("pinned").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export const loopPhotoReplyLikesTable = pgTable("loop_photo_reply_likes", {
+  id: serial("id").primaryKey(),
+  replyId: integer("reply_id").notNull().references(() => loopPhotoRepliesTable.id, { onDelete: "cascade" }),
+  userId: integer("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [unique().on(t.replyId, t.userId)]);
 
 // Düşünce balonu beğenileri
 export const thoughtLikesTable = pgTable("thought_likes", {

@@ -182,18 +182,36 @@ async function answerGeneralQuestion(content: string, roomId: number | null = nu
     return;
   }
 
+  const ollamaApiKey = process.env.OLLAMA_API_KEY?.trim();
+  const configuredOllamaBaseUrl = process.env.OLLAMA_BASE_URL?.trim();
+  if (process.env.NODE_ENV === "production" && !ollamaApiKey && !configuredOllamaBaseUrl) {
+    console.error("Bobi AI sağlayıcısı yapılandırılmamış.");
+    if (addressedToBobi) {
+      await bobiMessage("Bobi: Yapay zekâ bağlantım henüz kurulmadı. Lütfen daha sonra tekrar dene.", roomId);
+    }
+    return;
+  }
+
+  const ollamaBaseUrl = (configuredOllamaBaseUrl || (ollamaApiKey ? "https://ollama.com" : "http://127.0.0.1:11434"))
+    .replace(/\/+$/, "");
+  const ollamaModel = process.env.OLLAMA_MODEL?.trim() || (ollamaApiKey ? "gemma4:31b" : "qwen3:4b");
+
   try {
-    const response = await fetch(`${process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434"}/api/chat`, {
+    const requestHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (ollamaApiKey) requestHeaders.Authorization = `Bearer ${ollamaApiKey}`;
+
+    const response = await fetch(`${ollamaBaseUrl}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(30000),
+      headers: requestHeaders,
+      signal: AbortSignal.timeout(60000),
       body: JSON.stringify({
-        model: process.env.OLLAMA_MODEL ?? "qwen2.5:3b",
+        model: ollamaModel,
         stream: false,
-        format: "json",
-        options: { temperature: 0.1, top_p: 0.25, repeat_penalty: 1.15, num_predict: 120 },
+        ...(!ollamaApiKey ? { format: "json" } : {}),
+        ...(!ollamaApiKey && ollamaModel.startsWith("qwen3") ? { think: false } : {}),
+        options: { temperature: 0.25, top_p: 0.8, repeat_penalty: 1.1, num_predict: 240 },
         messages: [
-          { role: "system", content: "Sen Bobi'sin. Loop genel sohbetinde kullanıcıların kısa sorularını Türkçe yanıtlayan yerel bir yardımcı botsun. Yalnızca mevcut soruya cevap ver; önceki soruları, kullanıcıları veya olmayan bilgileri uydurma. Loop uygulaması, sohbet, profil, ayarlar ve genel bilgi hakkında yardımcı olabilirsin. Güncel veritabanı, kullanıcı hesabı, hava durumu, haber, internet, dosya veya bilgisayar erişimin yoksa bunu açıkça söyle. Emin değilsen cevap verme. Yanıtın en fazla 2 kısa cümle ve 300 karakter olsun. Hakaret etme, kesin olmayan bilgiyi gerçek gibi yazma, moderasyon veya yönetici yetkin varmış gibi davranma. Sadece geçerli JSON döndür: {\"shouldAnswer\":true,\"answer\":\"kısa Türkçe cevap\"} veya {\"shouldAnswer\":false,\"answer\":\"\"}." },
+          { role: "system", content: "Sen Bobi'sin. Doğal, günlük ve dil bilgisi doğru Türkçe yaz; kullanıcı başka dilde yazarsa o dilde yanıtla. Soruyu dikkatle oku ve doğrudan cevapla. Samimi, düşünceli ve yardımcı ol. Kısa sorulara kısa cevap ver; ayrıntı veya adım adım yardım istenirse açıkla. Abartılı, şiirsel, robotik veya yapay teselli verme. Örneğin yorgun birine \"Yorucu bir gün olmuş belli. Biraz dinlenmeyi hak ettin. İstersen anlat, buradayım.\" gibi kısa ve içten cevap ver. Kişisel deneyim uydurma; bilmediğin bilgiyi uydurma. İnternet, hesap, veritabanı veya cihaz erişimin olmadığını gerektiğinde açıkça söyle; yönetici veya moderatör olduğunu iddia etme. Güvenli olmayan istekleri uygun biçimde reddet. ChatGPT veya OpenAI olduğunu iddia etme. Sadece geçerli JSON döndür: {\"shouldAnswer\":true,\"answer\":\"doğal yanıt\"} veya bu konuşmaya katkı sağlayamayacaksan {\"shouldAnswer\":false,\"answer\":\"\"}. JSON dışında metin ekleme." },
           { role: "user", content: `Current question: ${trimmed.slice(0, 1000)}` },
         ],
       }),
@@ -205,10 +223,19 @@ async function answerGeneralQuestion(content: string, roomId: number | null = nu
     }
     const data = await response.json() as { message?: { content?: string } };
     const rawContent = data.message?.content?.trim() ?? "";
-    const jsonText = rawContent.match(/\{[\s\S]*\}/)?.[0] ?? rawContent;
-    const parsed = JSON.parse(jsonText) as { shouldAnswer?: boolean; answer?: string };
-    const answer = typeof parsed.answer === "string" && (parsed.shouldAnswer === true || addressedToBobi)
-      ? parsed.answer.replace(/^bobi\s*:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300)
+    const jsonText = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]
+      ?? rawContent.match(/\{[\s\S]*\}/)?.[0];
+    let parsed: { shouldAnswer?: boolean; answer?: string } | null = null;
+    if (jsonText) {
+      try {
+        parsed = JSON.parse(jsonText) as { shouldAnswer?: boolean; answer?: string };
+      } catch {
+        if (!addressedToBobi) console.error("Bobi JSON yanıtı çözümlenemedi.");
+      }
+    }
+    const answerText = parsed ? parsed.answer ?? "" : addressedToBobi ? rawContent : "";
+    const answer = typeof answerText === "string" && (parsed?.shouldAnswer === true || addressedToBobi)
+      ? answerText.replace(/^bobi\s*:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300)
       : "";
     if (answer) {
       await bobiMessage(`Bobi: ${answer}`, roomId);
@@ -456,6 +483,59 @@ router.get("/chat/messages", async (req, res) => {
 
     const blockedUserIds = viewerId ? await getBlockedUserIds(viewerId) : new Set<number>();
     const visibleMessages = messages.filter((message) => !blockedUserIds.has(message.userId));
+    const messageIds = visibleMessages.map((message) => message.id);
+    const messageLikeRows = messageIds.length > 0
+      ? await db.execute(sql`
+          WITH ranked_likes AS (
+            SELECT
+              likes.message_id AS "messageId",
+              likes.user_id AS "userId",
+              users.display_name AS "displayName",
+              users.avatar_url AS "avatarUrl",
+              likes.emoji,
+              count(*) OVER (PARTITION BY likes.message_id)::int AS "likeCount",
+              bool_or(likes.user_id = ${req.user?.id ?? -1}) OVER (PARTITION BY likes.message_id) AS "isLiked",
+              row_number() OVER (
+                PARTITION BY likes.message_id
+                ORDER BY likes.created_at DESC, likes.user_id DESC
+              ) AS "likerRank"
+            FROM message_likes likes
+            JOIN users ON users.id = likes.user_id
+            WHERE likes.message_type = 'chat'
+              AND likes.message_id IN (${sql.join(messageIds.map((id) => sql`${id}`), sql`, `)})
+          )
+          SELECT "messageId", "userId", "displayName", "avatarUrl", emoji, "likeCount", "isLiked"
+          FROM ranked_likes
+          WHERE "likerRank" <= 3
+          ORDER BY "messageId", "likerRank"
+        `)
+      : { rows: [] };
+    const likesByMessage = new Map<number, {
+      likeCount: number;
+      isLiked: boolean;
+      reactionEmoji: string;
+      likers: Array<{ id: number; displayName: string; avatarUrl: string | null; emoji: string }>;
+    }>();
+    for (const row of messageLikeRows.rows) {
+      const messageId = Number(row["messageId"]);
+      if (!Number.isSafeInteger(messageId)) continue;
+      let summary = likesByMessage.get(messageId);
+      if (!summary) {
+        summary = {
+          likeCount: Number(row["likeCount"]) || 0,
+          isLiked: Boolean(row["isLiked"]),
+          reactionEmoji: typeof row["emoji"] === "string" ? row["emoji"] : "❤️",
+          likers: [],
+        };
+        likesByMessage.set(messageId, summary);
+      }
+      summary.likers.push({
+        id: Number(row["userId"]),
+        displayName: typeof row["displayName"] === "string" ? row["displayName"] : "Kullanıcı",
+        avatarUrl: typeof row["avatarUrl"] === "string" ? row["avatarUrl"] : null,
+        emoji: typeof row["emoji"] === "string" ? row["emoji"] : "❤️",
+      });
+    }
     const enriched = await Promise.all(
       visibleMessages.reverse().map(async (m) => ({
         id: m.id,
@@ -467,9 +547,10 @@ router.get("/chat/messages", async (req, res) => {
         voiceUrl: m.voiceUrl,
         voiceDuration: m.voiceDuration,
         createdAt: m.createdAt.toISOString(),
-        likeCount: Number((await db.execute(sql`SELECT count(*)::int AS count FROM message_likes WHERE message_type = 'chat' AND message_id = ${m.id}`)).rows[0]?.count ?? 0),
-        isLiked: Boolean(req.user?.id && (await db.execute(sql`SELECT 1 FROM message_likes WHERE message_type = 'chat' AND message_id = ${m.id} AND user_id = ${req.user.id}`)).rows.length),
-        reactionEmoji: String((await db.execute(sql`SELECT emoji FROM message_likes WHERE message_type = 'chat' AND message_id = ${m.id} ORDER BY created_at DESC LIMIT 1`)).rows[0]?.emoji ?? "❤️"),
+        likeCount: likesByMessage.get(m.id)?.likeCount ?? 0,
+        isLiked: likesByMessage.get(m.id)?.isLiked ?? false,
+        reactionEmoji: likesByMessage.get(m.id)?.reactionEmoji ?? "❤️",
+        likers: likesByMessage.get(m.id)?.likers ?? [],
       }))
     );
 
@@ -576,9 +657,20 @@ router.post("/chat/messages", requireAuth, async (req, res) => {
       res.status(400).json({ error: "Type required" });
       return;
     }
-    if (type !== "text" && type !== "gif") {
+    if (type !== "text" && type !== "gif" && type !== "sticker") {
       res.status(400).json({ error: "Mesaj türü geçersiz." });
       return;
+    }
+    if (type === "gif" && !gifUrl) {
+      res.status(400).json({ error: "GIF URL gerekli." });
+      return;
+    }
+    if (type === "sticker") {
+      const stickerUrl = String(gifUrl ?? "").trim();
+      if (!stickerUrl) {
+        res.status(400).json({ error: "Sticker URL gerekli." });
+        return;
+      }
     }
     if (roomId !== null) {
       if (!Number.isSafeInteger(roomId) || roomId <= 0) {

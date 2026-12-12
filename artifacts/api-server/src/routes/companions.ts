@@ -48,7 +48,10 @@ const upload = multer({
 });
 
 const companionUpload = (req: any, res: any, next: any) => {
-  upload.single("image")(req, res, (error: unknown) => {
+  upload.fields([
+    { name: "image", maxCount: 1 },
+    { name: "holdScene", maxCount: 1 },
+  ])(req, res, (error: unknown) => {
     if (error) {
       const message = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
         ? "Yoldaş dosyası en fazla 50 MB olabilir"
@@ -75,6 +78,10 @@ function isAdminUser(req: any): boolean {
 /* ── ensure published column exists (migration-less) ────────────────── */
 export async function ensureCompanionsPublishedColumn() {
   try {
+    await db.execute(sql`
+      ALTER TABLE companions
+      ADD COLUMN IF NOT EXISTS hold_scene_url text
+    `);
     await db.execute(sql`
       ALTER TABLE companions
       ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false
@@ -138,12 +145,16 @@ router.post(
   companionUpload,
   async (req, res) => {
     try {
-      if (!req.file) {
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const imageFile = files?.image?.[0];
+      const holdSceneFile = files?.holdScene?.[0];
+      if (!imageFile) {
         res.status(400).json({ error: "Görsel yüklenmedi" }); return;
       }
       const { name, description } = req.body as { name?: string; description?: string };
       if (!name?.trim()) {
-        fs.unlinkSync(req.file.path);
+        fs.unlinkSync(imageFile.path);
+        if (holdSceneFile) fs.unlinkSync(holdSceneFile.path);
         res.status(400).json({ error: "İsim zorunlu" }); return;
       }
 
@@ -159,7 +170,10 @@ router.post(
         .limit(1);
       if (existing.length > 0) slug = `${slug}-${Date.now()}`;
 
-      const imageUrl = `/api/uploads/companions/${req.file.filename}`;
+      const imageUrl = `/api/uploads/companions/${imageFile.filename}`;
+      const holdSceneUrl = holdSceneFile
+        ? `/api/uploads/companions/${holdSceneFile.filename}`
+        : null;
 
       const [companion] = await db
         .insert(companionsTable)
@@ -168,6 +182,7 @@ router.post(
           name:        name.trim(),
           description: description?.trim() || null,
           imageUrl,
+          holdSceneUrl,
           published:   false,   // yeni yoldaşlar taslak olarak eklenir
         })
         .returning();
@@ -175,11 +190,68 @@ router.post(
       res.status(201).json(companion);
     } catch (e) {
       console.error(e);
-      if (req.file) {
-        try { fs.unlinkSync(req.file.path); } catch {}
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      for (const file of [...(files?.image ?? []), ...(files?.holdScene ?? [])]) {
+        try { fs.unlinkSync(file.path); } catch {}
       }
       res.status(500).json({ error: "Sunucu hatası" });
     }
+  }
+);
+
+/* ── PATCH /api/admin/companions/:id/hold-scene ──────────────────────── */
+router.patch(
+  "/admin/companions/:id/hold-scene",
+  requireAuth,
+  requireAdmin,
+  companionUpload,
+  async (req, res) => {
+    try {
+      const id = parseInt(req.params["id"] as string, 10);
+      if (isNaN(id)) { res.status(400).json({ error: "Geçersiz id" }); return; }
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const holdSceneFile = files?.holdScene?.[0];
+      if (!holdSceneFile) { res.status(400).json({ error: "Basılı tutma fotoğrafı seçilmedi" }); return; }
+
+      const [companion] = await db.select().from(companionsTable).where(eq(companionsTable.id, id)).limit(1);
+      if (!companion) {
+        fs.unlinkSync(holdSceneFile.path);
+        res.status(404).json({ error: "Yoldaş bulunamadı" });
+        return;
+      }
+      if (companion.holdSceneUrl?.startsWith("/api/uploads/companions/")) {
+        const oldFilename = path.basename(companion.holdSceneUrl);
+        try { fs.unlinkSync(path.join(uploadDir, oldFilename)); } catch {}
+      }
+      const holdSceneUrl = `/api/uploads/companions/${holdSceneFile.filename}`;
+      const [updated] = await db.update(companionsTable).set({ holdSceneUrl }).where(eq(companionsTable.id, id)).returning();
+      res.json(updated);
+    } catch (e) {
+      console.error(e);
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      for (const file of files?.holdScene ?? []) {
+        try { fs.unlinkSync(file.path); } catch {}
+      }
+      res.status(500).json({ error: "Basılı tutma fotoğrafı kaydedilemedi" });
+    }
+  }
+);
+
+/* ── DELETE scene */
+router.delete(
+  "/admin/companions/:id/hold-scene",
+  requireAuth,
+  requireAdmin,
+  async (req, res) => {
+    const id = parseInt(req.params["id"] as string, 10);
+    if (isNaN(id)) { res.status(400).json({ error: "Geçersiz id" }); return; }
+    const [companion] = await db.select().from(companionsTable).where(eq(companionsTable.id, id)).limit(1);
+    if (!companion) { res.status(404).json({ error: "Yoldaş bulunamadı" }); return; }
+    if (companion.holdSceneUrl?.startsWith("/api/uploads/companions/")) {
+      try { fs.unlinkSync(path.join(uploadDir, path.basename(companion.holdSceneUrl))); } catch {}
+    }
+    const [updated] = await db.update(companionsTable).set({ holdSceneUrl: null }).where(eq(companionsTable.id, id)).returning();
+    res.json(updated);
   }
 );
 
@@ -246,6 +318,9 @@ router.delete(
         const filename = path.basename(companion.imageUrl);
         const filePath = path.join(uploadDir, filename);
         try { fs.unlinkSync(filePath); } catch {}
+      }
+      if (companion.holdSceneUrl?.startsWith("/api/uploads/companions/")) {
+        try { fs.unlinkSync(path.join(uploadDir, path.basename(companion.holdSceneUrl))); } catch {}
       }
 
       await db.delete(companionsTable).where(eq(companionsTable.id, id));

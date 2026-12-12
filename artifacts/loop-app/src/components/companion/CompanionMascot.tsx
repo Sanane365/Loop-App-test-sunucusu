@@ -23,6 +23,8 @@ interface Props {
   isTyping:      boolean;
   onMessageSent: boolean;
   onRename:      (n: string) => void;
+  onHoldStart?:  () => void;
+  onHoldEnd?:    () => void;
 }
 
 /* ── timing ──────────────────────────────────────────────────────────── */
@@ -386,7 +388,7 @@ const ANIM_CFG: Record<AnimState, { name: string; dur: string; iter: string; eas
 
 /* ══════════════════════════════════════════════════════════════════════ */
 export default function CompanionMascot({
-  imgUrl, name, isTyping, onMessageSent, onRename,
+  imgUrl, name, isTyping, onMessageSent, onRename, onHoldStart, onHoldEnd,
 }: Props) {
   const rawSrc = imgUrl;
   const isVideo = /\.(mp4|webm|mov|m4v)(\?|$)/i.test(rawSrc);
@@ -423,6 +425,8 @@ export default function CompanionMascot({
   const qTimer     = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const qHideTimer = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const turnTimer  = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout>|null>(null);
+  const heldRef = useRef(false);
   const posXRef    = useRef(14);
   const cwRef      = useRef(320);
   const animRef    = useRef<AnimState>("idle");
@@ -585,6 +589,7 @@ export default function CompanionMascot({
   };
 
   const handleTap = () => {
+    if (heldRef.current) return;
     setQuestion(null);
     if (anim === "sleep") {
       /* Uykudan uyandırıldı → sinirli titreme, ardından hemen yürümeye başla */
@@ -607,6 +612,28 @@ export default function CompanionMascot({
   };
 
   const submitName = () => { if (draft.trim()) onRename(draft.trim()); setRenaming(false); };
+  const startHold = () => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    heldRef.current = false;
+    holdTimerRef.current = setTimeout(() => {
+      heldRef.current = true;
+      onHoldStart?.();
+      if (navigator.vibrate) navigator.vibrate(18);
+    }, 550);
+  };
+  const cancelHold = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+  const endHold = () => {
+    cancelHold();
+    if (heldRef.current) {
+      heldRef.current = false;
+      onHoldEnd?.();
+    }
+  };
 
   const isWalking  = anim === "walk-right" || anim === "walk-left";
   const isSleeping = anim === "sleep";
@@ -667,11 +694,12 @@ export default function CompanionMascot({
         {/* ── name bubble ─────────────────────────────────────────── */}
         {showBubble && !renaming && (
           <div
-            className="absolute -top-11 left-1/2 -translate-x-1/2 whitespace-nowrap flex items-center gap-2 px-3 py-1.5 rounded-xl animate-in fade-in-0 zoom-in-95 duration-200"
+            className="pointer-events-auto absolute -top-11 left-1/2 -translate-x-1/2 whitespace-nowrap flex items-center gap-2 px-3 py-1.5 rounded-xl animate-in fade-in-0 zoom-in-95 duration-200"
             style={{ background:"rgba(18,9,36,0.9)", backdropFilter:"blur(10px)", border:"1px solid rgba(139,92,246,0.4)" }}
           >
             <span className="text-[12px] font-black text-white tracking-wide">{name || "Yoldaşım"}</span>
             <button
+              type="button"
               className="text-purple-300 hover:text-purple-100 transition-colors"
               onClick={e => { e.stopPropagation(); setDraft(name); setRenaming(true); }}
             >
@@ -683,7 +711,7 @@ export default function CompanionMascot({
         {/* ── rename input ─────────────────────────────────────────── */}
         {renaming && (
           <div
-            className="absolute -top-12 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl animate-in fade-in-0 zoom-in-95 duration-150"
+            className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl animate-in fade-in-0 zoom-in-95 duration-150"
             style={{ background:"rgba(14,7,30,0.96)", border:"1px solid rgba(139,92,246,0.7)", minWidth:148 }}
           >
             <input
@@ -691,11 +719,11 @@ export default function CompanionMascot({
               onChange={e => setDraft(e.target.value)}
               onKeyDown={e => { if (e.key==="Enter") submitName(); if (e.key==="Escape") setRenaming(false); }}
               maxLength={16} placeholder="İsim gir..."
-              className="flex-1 bg-transparent text-white text-[12px] font-bold outline-none placeholder:text-white/30"
+              className="flex-1 select-text bg-transparent text-white text-[12px] font-bold outline-none placeholder:text-white/30"
               style={{ width:88 }}
             />
-            <button onClick={submitName}               className="text-emerald-400 hover:text-emerald-200 transition-colors"><Check className="w-3.5 h-3.5"/></button>
-            <button onClick={() => setRenaming(false)} className="text-white/30  hover:text-white/60  transition-colors"><X    className="w-3 h-3"/></button>
+            <button type="button" onClick={submitName}               className="text-emerald-400 hover:text-emerald-200 transition-colors"><Check className="w-3.5 h-3.5"/></button>
+            <button type="button" onClick={() => setRenaming(false)} className="text-white/30  hover:text-white/60  transition-colors"><X    className="w-3 h-3"/></button>
           </div>
         )}
 
@@ -749,6 +777,11 @@ export default function CompanionMascot({
             {/* anim wrapper: walk/idle/wave/peek/happy/sleep */}
             <div
               onClick={handleTap}
+              onPointerDown={startHold}
+              onPointerUp={endHold}
+              onPointerCancel={endHold}
+              onPointerLeave={cancelHold}
+              onContextMenu={(event) => event.preventDefault()}
               className="pointer-events-auto"
               style={{
                 width:"100%", height:"100%",

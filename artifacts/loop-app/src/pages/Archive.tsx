@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Archive as ArchiveIcon, Trash2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
+import { isVideoStory } from "@/lib/storyVideo";
 
 type StoryArchiveItem = { id: number; mediaUrl: string; mediaType: string; storyText?: string | null; createdAt: string };
 type InstantArchiveItem = { id: number; mediaUrl: string; mediaType: string; createdAt: string };
@@ -136,7 +137,7 @@ export default function Archive() {
         {archiveLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Arşiv yükleniyor…</p>
           : archiveError ? <p role="alert" className="py-8 text-center text-sm text-destructive">{archiveError}</p>
           : archiveTab === "stories" ? (archivedStories.length ? <div className="mx-auto grid max-w-5xl grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">{archivedStories.map(item => <article key={item.id} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-            {item.mediaType?.startsWith("video") ? <video src={item.mediaUrl} className="aspect-square w-full object-cover" controls /> : <img src={item.mediaUrl} alt={item.storyText || "Arşivlenmiş hikaye"} className="aspect-square w-full object-cover" />}
+            {isVideoStory(item.mediaType, item.mediaUrl) ? <video src={item.mediaUrl} className="aspect-square w-full object-cover" controls /> : <img src={item.mediaUrl} alt={item.storyText || "Arşivlenmiş hikaye"} className="aspect-square w-full object-cover" />}
             <p className="truncate px-3 pt-3 text-sm font-medium">{item.storyText || "Bir Loop anısı"}</p>
             <p className="px-3 pb-2 pt-1 text-xs text-muted-foreground">{getMemoryCaption(item.createdAt)}</p>
             <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
