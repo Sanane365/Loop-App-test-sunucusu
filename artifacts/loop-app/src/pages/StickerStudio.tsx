@@ -39,12 +39,14 @@ type SavedSticker = {
 type TextBounds = { left: number; top: number; width: number; height: number };
 type TextDragState = {
   pointerId: number;
-  mode: "move" | "resize";
+  mode: "move" | "resize" | "rotate";
   startX: number;
   startY: number;
   textX: number;
   textY: number;
   fontSize: number;
+  rotation: number;
+  lastAngle: number;
 };
 
 function getStickerTextLayout(
@@ -267,6 +269,9 @@ export default function StickerStudio() {
     const point = getCanvasPoint(event);
     const bounds = textBoundsRef.current;
     if (!point || !bounds) return;
+    const canvas = canvasRef.current;
+    const canvasRect = canvas?.getBoundingClientRect();
+    if (!canvas || !canvasRect?.width) return;
     const radians = (rotation * Math.PI) / 180;
     const deltaX = point.x - textPosition.x;
     const deltaY = point.y - textPosition.y;
@@ -275,14 +280,18 @@ export default function StickerStudio() {
       y: textPosition.y - deltaX * Math.sin(radians) + deltaY * Math.cos(radians),
     };
 
-    const overResizeHandle = textSelected &&
+    const canvasScale = canvas.width / canvasRect.width;
+    const rotateHandleY = textPosition.y + bounds.top - 20 * canvasScale;
+    const overRotateHandle = textSelected &&
+      Math.hypot(localPoint.x - textPosition.x, localPoint.y - rotateHandleY) <= 28 * canvasScale;
+    const overResizeHandle = !overRotateHandle && textSelected &&
       localPoint.x >= bounds.left + bounds.width - 32 &&
       localPoint.y >= bounds.top + bounds.height - 32 &&
       localPoint.x <= bounds.left + bounds.width + 8 &&
       localPoint.y <= bounds.top + bounds.height + 8;
-    const overText = localPoint.x >= bounds.left && localPoint.x <= bounds.left + bounds.width &&
+    const overText = !overRotateHandle && localPoint.x >= bounds.left && localPoint.x <= bounds.left + bounds.width &&
       localPoint.y >= bounds.top && localPoint.y <= bounds.top + bounds.height;
-    if (!overResizeHandle && !overText) {
+    if (!overRotateHandle && !overResizeHandle && !overText) {
       setTextSelected(false);
       return;
     }
@@ -290,12 +299,14 @@ export default function StickerStudio() {
     event.preventDefault();
     textDragRef.current = {
       pointerId: event.pointerId,
-      mode: overResizeHandle ? "resize" : "move",
+      mode: overRotateHandle ? "rotate" : overResizeHandle ? "resize" : "move",
       startX: point.x,
       startY: point.y,
       textX: textPosition.x,
       textY: textPosition.y,
       fontSize,
+      rotation,
+      lastAngle: Math.atan2(point.y - textPosition.y, point.x - textPosition.x) * (180 / Math.PI),
     };
     setTextSelected(true);
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -314,10 +325,20 @@ export default function StickerStudio() {
         y: Math.round(Math.max(0, Math.min(512, drag.textY + deltaY))),
       });
     } else {
-      const radians = (rotation * Math.PI) / 180;
-      const localDeltaX = deltaX * Math.cos(radians) + deltaY * Math.sin(radians);
-      const localDeltaY = -deltaX * Math.sin(radians) + deltaY * Math.cos(radians);
-      setFontSize(Math.round(Math.max(18, Math.min(64, drag.fontSize + (localDeltaX + localDeltaY) / 4))));
+      if (drag.mode === "resize") {
+        const radians = (rotation * Math.PI) / 180;
+        const localDeltaX = deltaX * Math.cos(radians) + deltaY * Math.sin(radians);
+        const localDeltaY = -deltaX * Math.sin(radians) + deltaY * Math.cos(radians);
+        setFontSize(Math.round(Math.max(18, Math.min(64, drag.fontSize + (localDeltaX + localDeltaY) / 4))));
+      } else {
+        const angle = Math.atan2(point.y - drag.textY, point.x - drag.textX) * (180 / Math.PI);
+        let deltaAngle = angle - drag.lastAngle;
+        if (deltaAngle > 180) deltaAngle -= 360;
+        if (deltaAngle < -180) deltaAngle += 360;
+        drag.rotation = (drag.rotation + deltaAngle + 360) % 360;
+        drag.lastAngle = angle;
+        setRotation(Math.round(drag.rotation) % 360);
+      }
     }
   };
 
@@ -611,6 +632,8 @@ export default function StickerStudio() {
                       transformOrigin: "center",
                     }}
                   >
+                    <span className="absolute left-1/2 -top-3 h-3 w-0.5 -translate-x-1/2 bg-primary" />
+                    <span className="absolute left-1/2 -top-7 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-white bg-primary shadow" />
                     <span className="absolute -bottom-2 -right-2 h-4 w-4 rounded-full border-2 border-white bg-primary shadow" />
                   </div>
                 )}
@@ -619,7 +642,7 @@ export default function StickerStudio() {
             {previewError && <p role="alert" className="text-center text-sm text-destructive">{previewError}</p>}
             <p className="text-center text-xs text-muted-foreground">
               {text.trim()
-                ? "Yazıyı seçip sürükleyerek taşıyın; seçiliyken köşe tutamacıyla büyütüp küçültün."
+                ? "Yazıyı sürükleyerek taşıyın; seçiliyken alt köşeden boyutlandırın, üst tutamaçtan döndürün."
                 : "Şeffaf arka planla PNG olarak kaydedilir."}
             </p>
           </section>
